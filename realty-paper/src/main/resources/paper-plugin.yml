@@ -18,6 +18,12 @@ dependencies:
       load: BEFORE
       join-classpath: true
       required: false
+    # Business soft-depends on Realty and enables after it, so BEFORE here would be a cycle.
+    # OMIT joins its classpath without ordering the two.
+    Business:
+      load: OMIT
+      join-classpath: true
+      required: false
     WorldGuard:
       load: BEFORE
       join-classpath: true
@@ -162,7 +168,10 @@ permissions:
     description: Allows using /realty auction (create)
     default: op
   realty.command.auction.cancel:
-    description: Allows using /realty auction cancel
+    description: Allows using /realty auction cancel on a sale the player runs
+    default: op
+  realty.command.auction.cancel.others:
+    description: Allows cancelling any auction with /realty auction cancel
     default: op
   realty.command.auction.info:
     description: Allows using /realty auction info
@@ -259,6 +268,9 @@ permissions:
     default: op
   realty.command.unset.tenant.others:
     description: Allows using /realty unset tenant on regions you do not hold
+    default: op
+  realty.command.sync:
+    description: Allows using /realty sync
     default: op
   realty.command.reload:
     description: Allows using /realty reload

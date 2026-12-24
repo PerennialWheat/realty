@@ -9,6 +9,8 @@ common:
     error: 'An error occurred: <error>'
     action-cancelled: That action was blocked.
 party:
+    # Around every notice to the people of an account or group, who may act for several.
+    notice: <notice> <gray>(for <party>)</gray>
     unknown-account: <prefix> <red>No <type> account named <yellow><name></yellow> was found.
         For a system account that is not yours, write <yellow>sys:#\<id></yellow>.
     account-ambiguous: <prefix> <red>You belong to more than one <type> account named
@@ -30,17 +32,32 @@ party:
     empty-name: '<prefix> <red>Write a name after <yellow><name></yellow>.'
     personal-account-id: '<prefix> <red>Account <yellow><name></yellow> is a player''s personal account. Name the player instead.'
     ambiguous-name: '<prefix> <red><yellow><name></yellow> could mean more than one party: <yellow><choices></yellow>. Write one of them.'
+    offerer-needs-prefix: '<prefix> <red>No player named <yellow><name></yellow> has an offer here, but an account or a
+        group does. To answer that offer, write <yellow><choices></yellow>.'
     not-found: '<prefix> <red>No player, account or group named <yellow><name></yellow> was found.'
     invalid-id: '<prefix> <red><yellow><name></yellow> is not an account id: write <yellow>#</yellow> and then digits only.'
     unknown-id: '<prefix> <red>No account has the id <yellow><name></yellow>.'
     player-not-found: '<prefix> <red>Player <yellow><name></yellow> has never played on this server.'
     not-accepted: '<prefix> <red><yellow><name></yellow> cannot be used here. Name a party with <yellow><types></yellow>.'
     console-needs-id: '<prefix> <red>A <type> account is found by its name among your own accounts, and the console has none: write <yellow>#\<id></yellow> instead of <yellow><name></yellow>.'
+    holding-account: '<prefix> <red><yellow><name></yellow> is the account Realty holds instalments in, so it cannot be named here.'
+access:
+    unknown-role: '<prefix> <red><yellow><firm></yellow> has no role <yellow><role></yellow>.'
+    name-needs-prefix: '<prefix> <red>No player named <yellow><name></yellow> is known here. If you mean
+        everyone in it, write <yellow><example></yellow>.'
+    role-needs-prefix: '<prefix> <red>To name a role, write <yellow><example></yellow>.'
+    business-required: '<prefix> <red>Firms can be added only while the Business plugin is running.'
+sync:
+    started: '<prefix> Checking who may build on each plot...'
+    finished: '<prefix> Checked <yellow><checked></yellow> plots and changed <yellow><changed></yellow>.'
+    problem: '<prefix> <red><problem>. Where people could not be read, nobody was added or removed.'
 group:
     mapped: <prefix> Group <yellow><group></yellow> now uses the account <green><account></green>.
     unmapped: <prefix> Group <yellow><group></yellow> no longer has an account.
     not-mapped: <prefix> <red>The group <yellow><group></yellow> has no account.
     still-in-use: <prefix> <red>The group <yellow><group></yellow> is still named by <contracts> contracts and <history> history entries. You can change its account with <yellow>/realty group map</yellow>.
+    money-moving: '<prefix> <red>The group <yellow><group></yellow> still pays or is paid through <yellow><account></yellow>:
+        <count> payments, refunds or fees are not settled. Change its account once they are.'
     list-entry: <yellow><group></yellow> → <green><account></green> (<contracts> contracts)
     list-empty: <prefix> No group has an account yet.
 accept-offer:
@@ -57,14 +74,20 @@ add:
     check-permissions-error: 'Failed to check permissions: <error>'
     no-permission: <prefix> You do not have permission to add players to this region.
     success: <prefix> You have added <green><target></green> to region <yellow><region>.</yellow>
+    success-staff: '<prefix> Added all staff of <green><firm></green> to <yellow><region></yellow>.'
+    success-role: '<prefix> Added <green><firm></green>''s <green><role></green> role to <yellow><region></yellow>.'
+    success-government: '<prefix> Added everyone on the <green><account></green> account to <yellow><region></yellow>.'
+    success-group: '<prefix> Added the permission group <green><group></green> to <yellow><region></yellow>.'
+    already-added: '<prefix> <yellow><target></yellow> already has access to <yellow><region></yellow>.'
+    not-registered: '<prefix> <red>Only players and groups can be added here: <yellow><region></yellow> is not registered with Realty.'
 agent-invite:
     success: <prefix> You have <green>successfully invited <player></green> as an
         agent for region <yellow><region>.</yellow>
     already-invited: <prefix> <player> already has a pending invite for region <yellow><region>.</yellow>
     already-agent: <prefix> <player> is already an agent for region <yellow><region>.</yellow>
     not-titleholder: <prefix> You are not the title holder of region <yellow><region>.</yellow>
-    is-titleholder: <prefix> <player> is the title holder of region <yellow><region></yellow>
-        and cannot be invited as an agent.
+    is-titleholder: <prefix> <player> is the title holder of region <yellow><region></yellow>,
+        or acts for it, and cannot be invited as an agent.
     is-authority: <prefix> <player> acts for the authority of region <yellow><region></yellow>
         and cannot be invited as an agent.
     no-freehold: <prefix> Region <yellow><region></yellow> is not a freehold.
@@ -74,6 +97,8 @@ agent-invite-accept:
         agent for region <yellow><region>.</yellow>
     not-found: <prefix> You do not have a pending invite for region <yellow><region>.</yellow>
     already-agent: <prefix> You are already an agent for region <region>.
+    is-titleholder: <prefix> You act for the title holder of region <yellow><region></yellow>
+        and cannot become its agent.
     is-authority: <prefix> You act for the authority of region <yellow><region></yellow>
         and cannot become its agent.
     error: '<prefix> Failed to accept agent invite: <error>'
@@ -111,15 +136,23 @@ buy:
         a freehold contract.
     not-for-sale: <prefix> Region <yellow><region></yellow> is not for sale.
     is-authority: <prefix> You cannot buy this region because you are its authority.
-    is-title-holder: <prefix> You cannot buy a region you already own.
+    is-title-holder: <prefix> You own <region>, or act for its owner, so you cannot buy
+        it.
     insufficient-funds: '<prefix> You do not have enough funds. You need <green>$<price></green>,
         fees included, and your balance is <red>$<balance></red>.'
     payment-failed: '<prefix> <red>Payment failed: <error>'
     transfer-failed: <prefix> <red>Failed to transfer region <region>.
     error: '<prefix> <red>Failed to buy region: <error>'
+buy-as:
+    not-allowed: <prefix> <red>Only an authorizer of</red> <yellow><party></yellow> <red>can
+        spend its money.
+    not-another-player: <prefix> <red>You cannot buy as another player.
+    hint: '<prefix> You have none yourself, but <yellow><party></yellow> does. To act
+        for it, add <yellow><example></yellow>.'
 bid:
     no-auction: <prefix> That region is not currently up for auction!
-    is-owner: <prefix> You cannot bid on a region you own.
+    is-owner: <prefix> You own <region>, or act for its owner, so you cannot bid on
+        it.
     too-low-minimum: <prefix> Your proposed bid is <red>too low</red>, the minimum
         bid is <green><amount>.</green>
     too-low-current: <prefix> Your proposed bid is too low, the next highest bid is
@@ -132,6 +165,7 @@ bid:
     error: '<prefix> Failed to perform bid: <error>'
 cancel-auction:
     no-auction: <prefix> That region is not currently up for auction!
+    no-permission: <prefix> You do not run the sale of <gold><region></gold>.
     success: <prefix> You have <red>cancelled the auction</red> for region <gold><region>.</gold>
     error: '<prefix> Failed to cancel auction: <error>'
 create-rental:
@@ -217,12 +251,16 @@ offers-list:
     header: <prefix> Offers Outbox
     entry: ' <dark_grey>-</dark_grey> <grey>[<status>]</grey> You have offered <green>$<price></green>
         for <yellow><region></yellow> '
+    entry-as: ' <dark_grey>-</dark_grey> <grey>[<status>]</grey> <blue><party></blue>
+        has offered <green>$<price></green> for <yellow><region></yellow> '
     error: '<prefix> Failed to list offers: <error>'
 offers-inbound:
     no-offers: <prefix> You have no inbound offers. <red>:(
     header: <prefix> Offers Inbox
     entry: ' <dark_grey>-</dark_grey> <grey>[<status>]</grey> <blue><player></blue>
         is offering <green>$<price></green> for <yellow><region></yellow> '
+    entry-held-by: ' <dark_grey>-</dark_grey> <grey>[<status>]</grey> <blue><player></blue>
+        is offering <green>$<price></green> for <yellow><region></yellow>, held by <blue><holder></blue> '
     error: '<prefix> Failed to list inbound offers: <error>'
 offer:
     no-holding-account: <prefix> <red>Offers can't be accepted until an admin sets up or fixes the holding account.
@@ -230,7 +268,8 @@ offer:
         <yellow><region>.
     no-freehold-contract: <prefix> You cannot place an offer for <gold><region></gold>,
         as it is for a leasehold.
-    is-owner: <prefix> You cannot place an offer on a region you own.
+    is-owner: <prefix> You own <region>, or act for its owner, so you cannot make
+        an offer for it.
     already-has-offer: <prefix> You already have an offer on region <yellow><region></yellow>.
         Please withdraw it first before placing a new one.
     auction-exists: <prefix> Offers cannot be placed while an auction is ongoing for
@@ -319,12 +358,12 @@ help:
         Cancel a scheduled termination</grey>
     ownership:
     - <prefix> Ownership
-    - <dark_grey>►</dark_grey> <green>/realty buy <region></green> <grey>- Buy a region
-        at the listed price</grey>
-    - <dark_grey>►</dark_grey> <green>/realty add <player> <region> [--group]</green> <grey>-
-        Add a player, or with --group a permission group, to a region</grey>
-    - <dark_grey>►</dark_grey> <green>/realty remove <player> <region> [--group]</green> <grey>-
-        Remove a player, or with --group a permission group, from a region</grey>
+    - <dark_grey>►</dark_grey> <green>/realty buy <region> [--as <name>]</green> <grey>- Buy a region
+        at the listed price; --as bus:Acme pays from that account and gives it the title</grey>
+    - <dark_grey>►</dark_grey> <green>/realty add <name> [region]</green> <grey>-
+        Let a player, firm (bus:Acme), firm role (bus:Acme/Architect), government account (gov:Interior) or group (grp:builders) build on a region</grey>
+    - <dark_grey>►</dark_grey> <green>/realty remove <name> [region]</green> <grey>-
+        Remove a player, firm, firm role, government account or group from a region</grey>
     basics:
     - <prefix> Basic Commands
     - <dark_grey>►</dark_grey> <green>/realty help</green> <grey>- Show help categories</grey>
@@ -332,8 +371,8 @@ help:
         region info</grey>
     - <dark_grey>►</dark_grey> <green>/realty list [owned|authority|landlord|rented] [name] [--page <page>]</green>
         <grey>- List your regions, or those of a player, account or group</grey>
-    - <dark_grey>►</dark_grey> <green>/realty buy <region></green> <grey>- Buy a region
-        at the listed price</grey>
+    - <dark_grey>►</dark_grey> <green>/realty buy <region> [--as <name>]</green> <grey>- Buy a region
+        at the listed price; --as bus:Acme pays from that account and gives it the title</grey>
     - <dark_grey>►</dark_grey> <green>/realty rent <region></green> <grey>- Rent a
         region</grey>
     - <dark_grey>►</dark_grey> <green>/realty extend <region></green> <grey>- extend
@@ -344,10 +383,10 @@ help:
         a lease to end after notice</grey>
     - <dark_grey>►</dark_grey> <green>/realty terminate cancel <region></green> <grey>-
         Cancel a scheduled termination</grey>
-    - <dark_grey>►</dark_grey> <green>/realty add <player> <region> [--group]</green> <grey>-
-        Add a player, or with --group a permission group, to a region</grey>
-    - <dark_grey>►</dark_grey> <green>/realty remove <player> <region> [--group]</green> <grey>-
-        Remove a player, or with --group a permission group, from a region</grey>
+    - <dark_grey>►</dark_grey> <green>/realty add <name> [region]</green> <grey>-
+        Let a player, firm (bus:Acme), firm role (bus:Acme/Architect), government account (gov:Interior) or group (grp:builders) build on a region</grey>
+    - <dark_grey>►</dark_grey> <green>/realty remove <name> [region]</green> <grey>-
+        Remove a player, firm, firm role, government account or group from a region</grey>
     offers:
     - <prefix> Offer Commands
     - <dark_grey>►</dark_grey> <yellow>/realty offer send <price> <region></yellow>
@@ -356,14 +395,16 @@ help:
         received on your regions</grey>
     - <dark_grey>►</dark_grey> <yellow>/realty offer outbox</yellow> <grey>- View
         offers you have sent</grey>
-    - <dark_grey>►</dark_grey> <yellow>/realty offer accept <player> <region></yellow>
+    - <dark_grey>►</dark_grey> <yellow>/realty offer accept <name> <region></yellow>
         <grey>- Accept an offer</grey>
-    - <dark_grey>►</dark_grey> <yellow>/realty offer reject <player> <region></yellow>
+    - <dark_grey>►</dark_grey> <yellow>/realty offer reject <name> <region></yellow>
         <grey>- Reject an offer</grey>
     - <dark_grey>►</dark_grey> <yellow>/realty offer pay <amount> <region></yellow>
         <grey>- Pay for an accepted offer</grey>
     - <dark_grey>►</dark_grey> <yellow>/realty offer withdraw <region></yellow> <grey>-
         Withdraw your offer</grey>
+    - <dark_grey>►</dark_grey> <grey>Add --as bus:Acme to send, pay or withdraw for a firm, account
+        or group you may spend for.</grey>
     auctions:
     - <prefix> Auction Commands
     - <dark_grey>►</dark_grey> <gold>/realty auction <bidduration> <paymentduration>
@@ -374,20 +415,24 @@ help:
         <grey>- Pay for a winning bid</grey>
     - <dark_grey>►</dark_grey> <gold>/realty auction cancel <region></gold> <grey>-
         Cancel an auction</grey>
+    - <dark_grey>►</dark_grey> <grey>Add --as bus:Acme to bid or pay for a firm, account or group
+        you may spend for.</grey>
     admin:
     - <prefix> Administrative Commands
     - <dark_grey>►</dark_grey> <red>/realty create freehold <name> [--price <price>]
-        [--titleholder <player>] [--authority <name>]</red> <grey>- Create a freehold</grey>
+        [--titleholder <name>] [--authority <name>]</red> <grey>- Create a freehold</grey>
     - <dark_grey>►</dark_grey> <red>/realty create leasehold <region> <price> <period> <maxextensions>
         [--landlord <name>]</red> <grey>- Create a leasehold, with extensions
         up to your extension cap</grey>
     - <dark_grey>►</dark_grey> <red>/realty delete <region> [includeworldguard]</red>
         <grey>- Delete a region</grey>
     - <dark_grey>►</dark_grey> <red>/realty reload</red> <grey>- Reload configuration</grey>
+    - <dark_grey>►</dark_grey> <red>/realty sync</red> <grey>- Check now who may build on each plot
+        through a firm or account</grey>
     - <dark_grey>►</dark_grey> <red>/realty set authority <name> [region]</red>
         <gray>- Set freehold authority</gray>
     - <dark_grey>►</dark_grey> <red>/realty group map <group> <account></red>
-        <grey>- Give a permission group an account, so it can be a landlord or authority</grey>
+        <grey>- Give a permission group an account, so it can be a titleholder, landlord or authority</grey>
     - <dark_grey>►</dark_grey> <red>/realty group unmap <group></red> <grey>- Remove a group's
         account</grey>
     - <dark_grey>►</dark_grey> <red>/realty group list</red> <grey>- List groups and their
@@ -563,12 +608,21 @@ remove:
     no-permission: <prefix> You do not have permission to remove players from this
         region!
     success: <prefix> You have <red>removed <target></red> from region <yellow><region>!</yellow>
+    success-staff: '<prefix> Removed all staff of <red><firm></red> from <yellow><region></yellow>.'
+    success-role: '<prefix> Removed <red><firm></red>''s <red><role></red> role from <yellow><region></yellow>.'
+    success-government: '<prefix> Removed everyone on the <red><account></red> account from <yellow><region></yellow>.'
+    success-group: '<prefix> Removed the permission group <red><group></red> from <yellow><region></yellow>.'
+    unconfirmed: '<prefix> Removed <red><target></red> from <yellow><region></yellow>. Some of its people may keep access for now: who they are could not be read.'
+    not-found: '<prefix> <red><yellow><target></yellow> has no access to <yellow><region></yellow> to remove.'
+    held-through-entry: '<prefix> <red><yellow><player></yellow> has access through <yellow><entry></yellow>. Remove that entry, or change their role in the firm.'
 set-authority:
     success: <prefix> Authority for region <yellow><region></yellow> set to <green><authority>.</green>
     no-freehold-contract: <prefix> Region <yellow><region></yellow> does not have
         a freehold contract.
     update-failed: <prefix> Failed to update authority for region <region>.
 set-titleholder:
+    not-allowed-to-give: <prefix> <red>You can give a plot to <yellow><party></yellow>
+        only if you are one of its authorizers.
     success: <prefix> You have set the titleholder for region <yellow><region></yellow>
         to <green><titleholder>.</green>
     update-failed: <prefix> Failed to update titleholder for region <region>.
@@ -653,6 +707,7 @@ notification:
         passed. You had paid nothing, so nothing is refunded.
     offer-payment-expired-refunded: <prefix> Your payment deadline for <yellow><region></yellow>
         passed. <green>$<amount></green> was refunded.
+    firm-closed: '<prefix> <yellow><firm></yellow> has closed. Plots passed to you: <green><count></green>.'
     refund-paid: <prefix> Your pending refund of <green>$<amount></green> for <yellow><region></yellow>
         has now been paid.
     bid-refund-pending: <prefix> Your payment deadline for <yellow><region></yellow> passed.
@@ -967,6 +1022,8 @@ subregion:
     create-error: '<prefix> Failed to create subregion: <error>'
     region-exists: <prefix> A region named <yellow><region></yellow> already exists.
     no-freehold: <prefix> Region <yellow><region></yellow> is not a freehold region.
+    parent-title-changed: <prefix> <yellow><region></yellow> has changed hands since you opened
+        this, or you no longer run it. Nothing was created.
     not-titleholder: <prefix> You are not the titleholder of region <yellow><region>.</yellow>
     wrong-world: <prefix> Your WorldEdit selection is in a different world than the
         parent region.
@@ -1090,6 +1147,8 @@ search:
     invalid-type: 'Invalid type: <type>. Use ''freehold'' or ''leasehold''.'
     error: '<prefix> Failed to search: <error>'
 transfer:
+    not-allowed-to-give: <red>You can give a plot to <yellow><party></yellow> only if you
+        are one of its authorizers.
     success: Region <region> transferred to <titleholder> and price cleared.
     no-freehold-contract: Region <region> does not have a freehold contract.
     update-failed: Failed to transfer region <region>.

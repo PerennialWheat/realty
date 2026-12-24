@@ -1,5 +1,7 @@
 package io.github.md5sha256.realty.rest;
 
+import io.github.md5sha256.realty.api.AccountKind;
+import io.github.md5sha256.realty.api.Party;
 import io.github.md5sha256.realty.database.entity.PlotOwnerCount;
 import io.javalin.testtools.JavalinTest;
 import io.javalin.testtools.Response;
@@ -18,7 +20,7 @@ class OwnersLeaderboardEndpointTest {
     @Test
     void ranksOwnersInTheOrderTheQueryReturns() {
         RealtyRestServer server = TestServers.withOwnerCounts(
-                List.of(new PlotOwnerCount(TOP, 12), new PlotOwnerCount(SECOND, 5)), 2,
+                List.of(new PlotOwnerCount(1, Party.personal(TOP), 12), new PlotOwnerCount(2, Party.personal(SECOND), 5)), 2,
                 Map.of(TOP, "Alice", SECOND, "Bob"));
         JavalinTest.test(server.javalin(), (jsonServer, client) -> {
             Response response = client.get("/v1/leaderboard/owners");
@@ -32,9 +34,19 @@ class OwnersLeaderboardEndpointTest {
     }
 
     @Test
+    void aFirmIsRankedWithItsKindAndAccountId() {
+        RealtyRestServer server = TestServers.withOwnerCounts(
+                List.of(new PlotOwnerCount(1, Party.account(7, AccountKind.BUSINESS), 12)), 1, Map.of());
+        JavalinTest.test(server.javalin(), (jsonServer, client) -> {
+            String body = client.get("/v1/leaderboard/owners").body().string();
+            Assertions.assertTrue(body.contains("\"player\":{\"kind\":\"business\",\"id\":\"7\",\"name\":null}"), body);
+        });
+    }
+
+    @Test
     void numbersEachRowByItsPositionAcrossTheWholeLeaderboard() {
         RealtyRestServer server = TestServers.withOwnerCounts(
-                List.of(new PlotOwnerCount(SECOND, 5)), 11, Map.of());
+                List.of(new PlotOwnerCount(2, Party.personal(SECOND), 5)), 11, Map.of());
         JavalinTest.test(server.javalin(), (jsonServer, client) -> {
             Response response = client.get("/v1/leaderboard/owners?page=2&pageSize=10");
             Assertions.assertEquals(200, response.code());
@@ -47,7 +59,7 @@ class OwnersLeaderboardEndpointTest {
     @Test
     void carriesThePagingEnvelopeTheOtherListingsUse() {
         RealtyRestServer server = TestServers.withOwnerCounts(
-                List.of(new PlotOwnerCount(TOP, 12)), 3, Map.of());
+                List.of(new PlotOwnerCount(1, Party.personal(TOP), 12)), 3, Map.of());
         JavalinTest.test(server.javalin(), (jsonServer, client) -> {
             Response response = client.get("/v1/leaderboard/owners?pageSize=1");
             String body = response.body().string();
@@ -71,7 +83,7 @@ class OwnersLeaderboardEndpointTest {
     @Test
     void reportsANullNameWhenTheModuleCannotResolveTheOwner() {
         RealtyRestServer server = TestServers.withOwnerCounts(
-                List.of(new PlotOwnerCount(TOP, 12)), 1, Map.of());
+                List.of(new PlotOwnerCount(1, Party.personal(TOP), 12)), 1, Map.of());
         JavalinTest.test(server.javalin(), (jsonServer, client) -> {
             Response response = client.get("/v1/leaderboard/owners");
             Assertions.assertEquals(200, response.code(),

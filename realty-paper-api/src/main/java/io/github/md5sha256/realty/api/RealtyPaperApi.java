@@ -76,6 +76,8 @@ public interface RealtyPaperApi {
     // --- Buy ---
 
     sealed interface BuyResult {
+        /** The player is not an authorizer of the party named. Nothing was recorded or moved. */
+        record NotAuthorizedToSpend(@NotNull Party party) implements BuyResult {}
         /**
          * @param fees the fees on the sale, as paid
          */
@@ -95,12 +97,25 @@ public interface RealtyPaperApi {
      * Buys the region at its asking price. See {@link RealtyBackend#executeBuy} for the
      * conflict-of-interest rule.
      *
-     * @param buyer          the buying player and the parties they act for
-     * @param bypassConflict whether the buyer holds {@code realty.bypass.conflict-of-interest}
+     * @param ctx            the player buying
+     * @param buyer          who pays and receives the title, whose money the player must be allowed to spend
+     * @param bypassConflict whether the player holds {@code realty.bypass.conflict-of-interest}
      */
     @NotNull CompletableFuture<BuyResult> buy(@NotNull WorldGuardRegion region,
-                                               @NotNull ActorContext buyer,
+                                               @NotNull ActorContext ctx,
+                                               @NotNull Party buyer,
                                                boolean bypassConflict);
+
+    /** {@link #buy(WorldGuardRegion, ActorContext, Party, boolean)} as the player themself. */
+    default @NotNull CompletableFuture<BuyResult> buy(@NotNull WorldGuardRegion region,
+                                                       @NotNull ActorContext buyer,
+                                                       boolean bypassConflict) {
+        UUID player = buyer.player();
+        if (player == null) {
+            return CompletableFuture.failedFuture(new IllegalStateException("buying needs a player"));
+        }
+        return buy(region, buyer, Party.personal(player), bypassConflict);
+    }
 
     // --- Rent ---
 
@@ -182,6 +197,8 @@ public interface RealtyPaperApi {
     // --- PayBid ---
 
     sealed interface PayBidResult {
+        /** The player is not an authorizer of the party named. Nothing was recorded or moved. */
+        record NotAuthorizedToSpend(@NotNull Party party) implements PayBidResult {}
         record Success(double amount, double newTotal, double remaining,
                        @NotNull String regionId) implements PayBidResult {}
         /**
@@ -221,12 +238,22 @@ public interface RealtyPaperApi {
      * the amount owed transfers the title and fires {@link io.github.md5sha256.realty.api.event.AuctionWonPurchaseEvent}.
      */
     @NotNull CompletableFuture<PayBidResult> payBid(@NotNull WorldGuardRegion region,
-                                                     @NotNull UUID bidderId,
+                                                     @NotNull ActorContext ctx,
+                                                     @NotNull Party bidder,
                                                      double amount);
+
+    /** {@link #payBid(WorldGuardRegion, ActorContext, Party, double)} for a player's own bid. */
+    default @NotNull CompletableFuture<PayBidResult> payBid(@NotNull WorldGuardRegion region,
+                                                             @NotNull UUID bidderId,
+                                                             double amount) {
+        return payBid(region, ActorContext.player(bidderId, false), Party.personal(bidderId), amount);
+    }
 
     // --- PayOffer ---
 
     sealed interface PayOfferResult {
+        /** The player is not an authorizer of the party named. Nothing was recorded or moved. */
+        record NotAuthorizedToSpend(@NotNull Party party) implements PayOfferResult {}
         record Success(double amount, double newTotal, double remaining,
                        @NotNull String regionId) implements PayOfferResult {}
         /**
@@ -266,8 +293,16 @@ public interface RealtyPaperApi {
      * clears the amount owed transfers the title and fires {@link io.github.md5sha256.realty.api.event.OfferPurchaseCompletedEvent}.
      */
     @NotNull CompletableFuture<PayOfferResult> payOffer(@NotNull WorldGuardRegion region,
-                                                         @NotNull UUID offererId,
+                                                         @NotNull ActorContext ctx,
+                                                         @NotNull Party offerer,
                                                          double amount);
+
+    /** {@link #payOffer(WorldGuardRegion, ActorContext, Party, double)} for a player's own offer. */
+    default @NotNull CompletableFuture<PayOfferResult> payOffer(@NotNull WorldGuardRegion region,
+                                                                 @NotNull UUID offererId,
+                                                                 double amount) {
+        return payOffer(region, ActorContext.player(offererId, false), Party.personal(offererId), amount);
+    }
 
     // --- SetTitleHolder ---
 
@@ -275,7 +310,7 @@ public interface RealtyPaperApi {
         record Success(@Nullable Party previousTitleHolder,
                        @NotNull String regionId) implements SetTitleHolderResult {}
         record NoFreeholdContract(@NotNull String regionId) implements SetTitleHolderResult {}
-        /** The actor does not manage the region's current holder. */
+        /** The actor may not give away the region's title, or may not give it to the new holder. */
         record NotAuthorized(@NotNull String regionId) implements SetTitleHolderResult {}
         /**
          * The holder would not change: the new holder already holds the title, or
@@ -301,13 +336,13 @@ public interface RealtyPaperApi {
     }
 
     /**
-     * Sets the title holder, or clears it when {@code titleHolder} is {@code null}. Only a player
-     * can hold a title in this version: any other party fails the future with an
-     * {@link IllegalArgumentException}.
+     * Sets the title holder, or clears it when {@code titleHolder} is {@code null}. A new
+     * holder that is an account gives the region to everyone who is its member or authorizer.
      *
-     * @param ctx who is acting; they must manage the current holder (the title holder, or the
-     *            authority while there is none) unless they bypass the check. A refusal gives
-     *            {@link SetTitleHolderResult.NotAuthorized} and changes nothing.
+     * @param ctx who is acting; unless they bypass the check they must be the title holder, or an
+     *            authorizer of the account or group that is (a manager of the authority while there
+     *            is none), and manage {@code titleHolder} when it is an account or group. A refusal
+     *            gives {@link SetTitleHolderResult.NotAuthorized} and changes nothing.
      */
     @NotNull CompletableFuture<SetTitleHolderResult> setTitleHolder(
             @NotNull WorldGuardRegion region, @Nullable Party titleHolder, @NotNull ActorContext ctx);
@@ -324,11 +359,17 @@ public interface RealtyPaperApi {
     // --- TransferTitleHolder (sets title holder and clears price) ---
 
     /**
-     * Sets the title holder and clears the asking price. Only a player can hold a title in this
-     * version: any other party fails the future with an {@link IllegalArgumentException}.
+     * Sets the title holder and clears the asking price. Who may is as for
+     * {@link #setTitleHolder(WorldGuardRegion, Party, ActorContext)}.
      */
     @NotNull CompletableFuture<SetTitleHolderResult> transferTitleHolder(
-            @NotNull WorldGuardRegion region, @Nullable Party titleHolder);
+            @NotNull WorldGuardRegion region, @Nullable Party titleHolder, @NotNull ActorContext ctx);
+
+    /** Sets the title holder and clears the asking price, as the console does: no check of who is acting. */
+    default @NotNull CompletableFuture<SetTitleHolderResult> transferTitleHolder(
+            @NotNull WorldGuardRegion region, @Nullable Party titleHolder) {
+        return transferTitleHolder(region, titleHolder, ActorContext.console());
+    }
 
     /**
      * @deprecated use {@link #transferTitleHolder(WorldGuardRegion, Party)}. Removed in 3.0.0.
@@ -703,15 +744,49 @@ public interface RealtyPaperApi {
                        @NotNull String parentId) implements QuickCreateSubregionResult {}
         record NoFreeholdContract(@NotNull String parentId) implements QuickCreateSubregionResult {}
         record RegionExists(@NotNull String regionId) implements QuickCreateSubregionResult {}
+        /** The parent's titleholder is no longer one the caller accepts. */
+        record ParentTitleChanged(@NotNull String parentId) implements QuickCreateSubregionResult {}
         record Error(@NotNull String message) implements QuickCreateSubregionResult {}
     }
 
+    /**
+     * Creates a subregion for lease inside a freehold.
+     *
+     * @param landlord who is paid its rent. A player also owns the WorldGuard region; for an account
+     *                 or group it has no owner of its own, and inherits its parent's
+     * @param titleHolderCheck asked, as the subregion is created, about whoever holds the parent's title,
+     *                 {@code null} for nobody; when it refuses them nothing is created. Runs on the
+     *                 database executor
+     */
     @NotNull CompletableFuture<QuickCreateSubregionResult> quickCreateSubregion(
             @NotNull WorldGuardRegion parentRegion,
             @NotNull String childName,
             @NotNull Region selection,
             double price, long durationSeconds, int maxRenewals,
-            @NotNull UUID landlordId);
+            @NotNull Party landlord,
+            @NotNull Predicate<@Nullable Party> titleHolderCheck);
+
+    /** Creates a subregion for lease inside a freehold, whoever holds the parent's title. */
+    default @NotNull CompletableFuture<QuickCreateSubregionResult> quickCreateSubregion(
+            @NotNull WorldGuardRegion parentRegion,
+            @NotNull String childName,
+            @NotNull Region selection,
+            double price, long durationSeconds, int maxRenewals,
+            @NotNull Party landlord) {
+        return quickCreateSubregion(parentRegion, childName, selection, price, durationSeconds, maxRenewals,
+                landlord, titleHolder -> true);
+    }
+
+    /** {@link #quickCreateSubregion(WorldGuardRegion, String, Region, double, long, int, Party)} for a player. */
+    default @NotNull CompletableFuture<QuickCreateSubregionResult> quickCreateSubregion(
+            @NotNull WorldGuardRegion parentRegion,
+            @NotNull String childName,
+            @NotNull Region selection,
+            double price, long durationSeconds, int maxRenewals,
+            @NotNull UUID landlordId) {
+        return quickCreateSubregion(parentRegion, childName, selection, price, durationSeconds, maxRenewals,
+                Party.personal(landlordId));
+    }
 
     // --- Sign Place ---
 
@@ -747,9 +822,17 @@ public interface RealtyPaperApi {
 
     // --- Agent ---
 
+    /** @param inviter who invites: the titleholder, or an authorizer of the account or group that is */
     @NotNull CompletableFuture<RealtyBackend.InviteAgentResult> inviteAgent(
             @NotNull String regionId, @NotNull UUID worldId,
-            @NotNull UUID inviterId, @NotNull ActorContext invitee, boolean bypassConflict);
+            @NotNull ActorContext inviter, @NotNull ActorContext invitee, boolean bypassConflict);
+
+    /** {@link #inviteAgent(String, UUID, ActorContext, ActorContext, boolean)} by a player acting for themselves. */
+    default @NotNull CompletableFuture<RealtyBackend.InviteAgentResult> inviteAgent(
+            @NotNull String regionId, @NotNull UUID worldId,
+            @NotNull UUID inviterId, @NotNull ActorContext invitee, boolean bypassConflict) {
+        return inviteAgent(regionId, worldId, ActorContext.player(inviterId, false), invitee, bypassConflict);
+    }
 
     @NotNull CompletableFuture<RealtyBackend.AcceptAgentInviteResult> acceptAgentInvite(
             @NotNull String regionId, @NotNull UUID worldId,
@@ -786,11 +869,19 @@ public interface RealtyPaperApi {
     @Deprecated
     default @NotNull CompletableFuture<RealtyBackend.CancelAuctionResult> cancelAuction(
             @NotNull String regionId, @NotNull UUID worldId) {
-        return cancelAuction(regionId, worldId, null);
+        return cancelAuction(regionId, worldId, (UUID) null);
     }
 
     /**
-     * Cancels the region's auction and refunds its bidders. Fires
+     * Cancels the region's auction if the actor runs the freehold's sales, and refunds its bidders:
+     * see {@link RealtyBackend#cancelAuction(String, UUID, ActorContext)}. Fires
+     * {@link io.github.md5sha256.realty.api.event.AuctionCancelledEvent} when it was cancelled.
+     */
+    @NotNull CompletableFuture<RealtyBackend.CancelAuctionResult> cancelAuction(
+            @NotNull String regionId, @NotNull UUID worldId, @NotNull ActorContext ctx);
+
+    /**
+     * Cancels the region's auction and refunds its bidders, checking nobody's right to. Fires
      * {@link io.github.md5sha256.realty.api.event.AuctionCancelledEvent} when there was one.
      *
      * @param actorId the player who cancelled it, or null for the console or a plugin
@@ -805,7 +896,14 @@ public interface RealtyPaperApi {
      */
     @NotNull CompletableFuture<RealtyBackend.BidResult> performBid(
             @NotNull String regionId, @NotNull UUID worldId,
-            @NotNull ActorContext bidder, double bidAmount, boolean bypassConflict);
+            @NotNull ActorContext ctx, @NotNull Party bidder, double bidAmount, boolean bypassConflict);
+
+    /** {@link #performBid(String, UUID, ActorContext, Party, double, boolean)} as the player themself. */
+    default @NotNull CompletableFuture<RealtyBackend.BidResult> performBid(
+            @NotNull String regionId, @NotNull UUID worldId,
+            @NotNull ActorContext bidder, double bidAmount, boolean bypassConflict) {
+        return performBid(regionId, worldId, bidder, Party.personal(bidder.requirePlayer()), bidAmount, bypassConflict);
+    }
 
     /**
      * Every auction that has not finished, whether still taking bids or waiting for its winner to
@@ -828,7 +926,14 @@ public interface RealtyPaperApi {
      */
     @NotNull CompletableFuture<RealtyBackend.OfferResult> placeOffer(
             @NotNull String regionId, @NotNull UUID worldId,
-            @NotNull ActorContext offerer, double price, boolean bypassConflict);
+            @NotNull ActorContext ctx, @NotNull Party offerer, double price, boolean bypassConflict);
+
+    /** {@link #placeOffer(String, UUID, ActorContext, Party, double, boolean)} as the player themself. */
+    default @NotNull CompletableFuture<RealtyBackend.OfferResult> placeOffer(
+            @NotNull String regionId, @NotNull UUID worldId,
+            @NotNull ActorContext offerer, double price, boolean bypassConflict) {
+        return placeOffer(regionId, worldId, offerer, Party.personal(offerer.requirePlayer()), price, bypassConflict);
+    }
 
     /**
      * Accepts an offer as the acting player. Fires
@@ -838,17 +943,38 @@ public interface RealtyPaperApi {
      */
     @NotNull CompletableFuture<RealtyBackend.AcceptOfferResult> acceptOffer(
             @NotNull String regionId, @NotNull UUID worldId,
-            @NotNull ActorContext ctx, @NotNull UUID offererId);
+            @NotNull ActorContext ctx, @NotNull Party offerer);
 
-    /** Withdraws the player's offer. Fires {@link io.github.md5sha256.realty.api.event.OfferWithdrawnEvent}. */
+    /** {@link #acceptOffer(String, UUID, ActorContext, Party)} for a player's offer. */
+    default @NotNull CompletableFuture<RealtyBackend.AcceptOfferResult> acceptOffer(
+            @NotNull String regionId, @NotNull UUID worldId,
+            @NotNull ActorContext ctx, @NotNull UUID offererId) {
+        return acceptOffer(regionId, worldId, ctx, Party.personal(offererId));
+    }
+
+    /** Withdraws {@code offerer}'s offer. Fires {@link io.github.md5sha256.realty.api.event.OfferWithdrawnEvent}. */
     @NotNull CompletableFuture<RealtyBackend.WithdrawOfferResult> withdrawOffer(
             @NotNull String regionId, @NotNull UUID worldId,
-            @NotNull UUID offererId);
+            @NotNull ActorContext ctx, @NotNull Party offerer);
+
+    /** {@link #withdrawOffer(String, UUID, ActorContext, Party)} for a player's own offer. */
+    default @NotNull CompletableFuture<RealtyBackend.WithdrawOfferResult> withdrawOffer(
+            @NotNull String regionId, @NotNull UUID worldId,
+            @NotNull UUID offererId) {
+        return withdrawOffer(regionId, worldId, ActorContext.player(offererId, false), Party.personal(offererId));
+    }
 
     /** Rejects one offer. Fires {@link io.github.md5sha256.realty.api.event.OfferRejectedEvent}. */
     @NotNull CompletableFuture<RealtyBackend.RejectOfferResult> rejectOffer(
             @NotNull String regionId, @NotNull UUID worldId,
-            @NotNull ActorContext ctx, @NotNull UUID offererId);
+            @NotNull ActorContext ctx, @NotNull Party offerer);
+
+    /** {@link #rejectOffer(String, UUID, ActorContext, Party)} for a player's offer. */
+    default @NotNull CompletableFuture<RealtyBackend.RejectOfferResult> rejectOffer(
+            @NotNull String regionId, @NotNull UUID worldId,
+            @NotNull ActorContext ctx, @NotNull UUID offererId) {
+        return rejectOffer(regionId, worldId, ctx, Party.personal(offererId));
+    }
 
     /** Rejects every open offer. Fires an {@link io.github.md5sha256.realty.api.event.OfferRejectedEvent} for each. */
     @NotNull CompletableFuture<RealtyBackend.RejectAllOffersResult> rejectAllOffers(
@@ -864,19 +990,44 @@ public interface RealtyPaperApi {
             @NotNull String regionId, @NotNull UUID worldId,
             @NotNull ActorContext ctx, boolean accepting);
 
-    @NotNull CompletableFuture<List<OutboundOfferView>> listOutboundOffers(@NotNull UUID offererId);
+    /** The open offers made by any of {@code offerers}, newest first. */
+    @NotNull CompletableFuture<List<OutboundOfferView>> listOutboundOffers(@NotNull Set<Party> offerers);
 
-    @NotNull CompletableFuture<List<InboundOfferView>> listInboundOffers(@NotNull UUID titleHolderId);
+    default @NotNull CompletableFuture<List<OutboundOfferView>> listOutboundOffers(@NotNull UUID offererId) {
+        return listOutboundOffers(Set.of(Party.personal(offererId)));
+    }
+
+    /** The open offers on the regions held by any of {@code titleHolders}, newest first. */
+    @NotNull CompletableFuture<List<InboundOfferView>> listInboundOffers(@NotNull Set<Party> titleHolders);
+
+    default @NotNull CompletableFuture<List<InboundOfferView>> listInboundOffers(@NotNull UUID titleHolderId) {
+        return listInboundOffers(Set.of(Party.personal(titleHolderId)));
+    }
+
+    /** Who has an open offer on the region; empty unless {@code ctx} may answer an offer there. */
+    @NotNull CompletableFuture<List<RealtyBackend.Placed>> listOfferers(@NotNull String regionId,
+                                                                        @NotNull UUID worldId,
+                                                                        @NotNull ActorContext ctx);
+
+    /** Who is buying the region. Tells anyone who asks: show a sender only the parties they act for. */
+    @NotNull CompletableFuture<RealtyBackend.Buyers> findBuyers(@NotNull String regionId, @NotNull UUID worldId);
 
     // --- Sale fees ---
 
     /**
-     * The fees a sale of the freehold to {@code buyerId} at {@code price} would carry now. Nothing
+     * The fees a sale of the freehold to {@code buyer} at {@code price} would carry now. Nothing
      * is saved. {@link FeeQuote#none(double)} when the region has no freehold.
      */
     @NotNull CompletableFuture<FeeQuote> previewFees(@NotNull WorldGuardRegion region,
-                                                     @NotNull UUID buyerId,
+                                                     @NotNull Party buyer,
                                                      double price);
+
+    /** {@link #previewFees(WorldGuardRegion, Party, double)} for a player. */
+    default @NotNull CompletableFuture<FeeQuote> previewFees(@NotNull WorldGuardRegion region,
+                                                             @NotNull UUID buyerId,
+                                                             double price) {
+        return previewFees(region, Party.personal(buyerId), price);
+    }
 
     /**
      * Sets the actor's fee on the freehold, or with {@code asAuthority} the authority's. Fires
@@ -1038,6 +1189,7 @@ public interface RealtyPaperApi {
 
     // --- Group mapping ---
 
+    /** Refused while money is on its way to or from the group, unless its present account is closed. */
     @NotNull CompletableFuture<RealtyBackend.MapGroupResult> mapGroup(
             @NotNull String groupName, @NotNull Party.Account account);
 

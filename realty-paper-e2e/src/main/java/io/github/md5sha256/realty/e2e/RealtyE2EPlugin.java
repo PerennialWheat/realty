@@ -9,6 +9,7 @@ import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import io.github.md5sha256.realty.api.Party;
 import io.github.md5sha256.realty.api.RealtyPaperApi;
 import io.github.md5sha256.realty.api.WorldGuardRegion;
+import io.github.md5sha256.realty.economy.BusinessFirmStaff;
 import io.papermc.paper.command.brigadier.BasicCommand;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
@@ -29,14 +30,14 @@ import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * Test-only hooks for Realty's live-server tests, as the {@code rte} command. Every reply is one
@@ -147,6 +148,10 @@ public final class RealtyE2EPlugin extends JavaPlugin implements Listener {
                         Integer.parseInt(args[4]));
                 case "delete" -> deleteRegion(args[1]);
                 case "firm" -> createFirm(UUID.fromString(args[1]), String.join(" ", List.of(args).subList(2, args.length)));
+                case "hire" -> hire(Integer.parseInt(args[1]), UUID.fromString(args[2]), UUID.fromString(args[3]));
+                case "fire" -> fire(Integer.parseInt(args[1]), UUID.fromString(args[2]), UUID.fromString(args[3]));
+                case "disband" -> disbandFirm(Integer.parseInt(args[1]), UUID.fromString(args[2]));
+                case "firmstaff" -> firmStaff(Integer.parseInt(args[1]));
                 case "await" -> {
                     CompletableFuture<String> work = pending.get(args[1]);
                     if (work == null) {
@@ -159,7 +164,10 @@ public final class RealtyE2EPlugin extends JavaPlugin implements Listener {
                 case "unload" -> "unloaded=" + world().unloadChunk(Integer.parseInt(args[1]), Integer.parseInt(args[2]), true);
                 case "loaded" -> "loaded=" + world().isChunkLoaded(Integer.parseInt(args[1]), Integer.parseInt(args[2]));
                 case "chunkloads" -> "chunkloads=" + chunkLoads + " ticks=" + ticksWithLoads;
+                case "people" -> people(args[1]);
                 case "world" -> "world=" + world().getUID();
+                case "block" -> "block=" + world().getBlockAt(Integer.parseInt(args[1]), Integer.parseInt(args[2]),
+                        Integer.parseInt(args[3])).getType();
                 case "floor" -> floor(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Integer.parseInt(args[3]));
                 default -> "unknown subcommand " + args[0];
             };
@@ -187,29 +195,43 @@ public final class RealtyE2EPlugin extends JavaPlugin implements Listener {
                     Party.personal(AUTHORITY), (Party) null).thenApply(result -> result.getClass().getSimpleName()));
         }
 
-        /**
-         * A firm made through Business's API, for a name with a space: {@code /firm create} takes one
-         * word. By reflection, so that this plugin builds without Business. Business reads and writes
-         * its database here, so this runs off the main thread.
-         */
-        private @NotNull String createFirm(@NotNull UUID owner, @NotNull String name) {
-            return track("firm:" + owner, CompletableFuture.supplyAsync(() -> {
+        /** Runs one of {@link BusinessCalls} off the main thread. */
+        private @NotNull String business(@NotNull String key, @NotNull String done, @NotNull Runnable call) {
+            return track(key, CompletableFuture.supplyAsync(() -> {
+                if (!getServer().getPluginManager().isPluginEnabled("Business")) {
+                    return "failed: Business is not installed";
+                }
                 try {
-                    Class<?> apiType = getServer().getServicesManager().getKnownServices().stream()
-                            .filter(type -> type.getName().equals("io.paradaux.business.api.BusinessApi"))
-                            .findFirst()
-                            .orElseThrow(() -> new IllegalStateException("Business is not installed"));
-                    Object api = getServer().getServicesManager().load(apiType);
-                    Method firms = apiType.getMethod("firms");
-                    firms.getReturnType().getMethod("createFirm", String.class, UUID.class)
-                            .invoke(firms.invoke(api), name, owner);
-                    return "created";
-                } catch (InvocationTargetException ex) {
-                    return "failed: " + ex.getCause();
-                } catch (ReflectiveOperationException ex) {
+                    call.run();
+                    return done;
+                } catch (RuntimeException ex) {
                     return "failed: " + ex;
                 }
             }));
+        }
+
+        /** A firm whose name has a space: {@code /firm create} takes one word. */
+        private @NotNull String createFirm(@NotNull UUID owner, @NotNull String name) {
+            return business("firm:" + owner, "created", () -> BusinessCalls.createFirm(getServer(), name, owner));
+        }
+
+        private @NotNull String hire(int firmId, @NotNull UUID player, @NotNull UUID actor) {
+            return business("hire:" + player, "hired", () -> BusinessCalls.hire(getServer(), firmId, player, actor));
+        }
+
+        private @NotNull String fire(int firmId, @NotNull UUID player, @NotNull UUID actor) {
+            return business("fire:" + player, "fired", () -> BusinessCalls.fire(getServer(), firmId, player, actor));
+        }
+
+        private @NotNull String disbandFirm(int firmId, @NotNull UUID actor) {
+            return business("disband:" + firmId, "disbanded",
+                    () -> BusinessCalls.disbandFirm(getServer(), firmId, actor));
+        }
+
+        /** What Realty's own class reads from Business for an account. Business does I/O here. */
+        private @NotNull String firmStaff(int accountId) {
+            return track("firmstaff:" + accountId, CompletableFuture.supplyAsync(() ->
+                    new BusinessFirmStaff(getServer()).forAccount(accountId).toString()));
         }
 
         /** Puts a sign block down and registers it with Realty for the region. Loads the chunk if it must. */
@@ -236,6 +258,22 @@ public final class RealtyE2EPlugin extends JavaPlugin implements Listener {
             // player and the sign editor afterwards.
             return track("delete:" + regionId, api.deleteRegion(region, true)
                     .thenApply(result -> result.getClass().getSimpleName()));
+        }
+
+        /** Who WorldGuard lists on the region: the owners, the owner groups and the members. */
+        private @NotNull String people(@NotNull String regionId) {
+            ProtectedRegion region = regionManager(world()).getRegion(regionId);
+            if (region == null) {
+                return "error=no region " + regionId;
+            }
+            return "owners=" + sorted(region.getOwners().getUniqueIds())
+                    + " ownerGroups=" + sorted(region.getOwners().getGroups())
+                    + " members=" + sorted(region.getMembers().getUniqueIds())
+                    + " memberGroups=" + sorted(region.getMembers().getGroups());
+        }
+
+        private static @NotNull String sorted(@NotNull Collection<?> names) {
+            return names.stream().map(String::valueOf).sorted().collect(Collectors.joining(","));
         }
 
         /** The front lines as plain text, joined by '|'. Never loads the chunk. */

@@ -7,6 +7,13 @@ import com.minecraftcitiesnetwork.pluginInfrastructure.modules.ModuleLoader;
 import com.minecraftcitiesnetwork.pluginInfrastructure.util.DateFormatter;
 import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.protection.regions.RegionContainer;
+import io.github.md5sha256.realty.access.AccessNames;
+import io.github.md5sha256.realty.access.AccessSources;
+import io.github.md5sha256.realty.access.FirmClosure;
+import io.github.md5sha256.realty.access.PlotAccessEditor;
+import io.github.md5sha256.realty.access.PlotAccessResolver;
+import io.github.md5sha256.realty.access.PlotAccessSync;
+import io.github.md5sha256.realty.access.TitleOwners;
 import io.github.md5sha256.realty.api.ChunkSignBatcher;
 import io.github.md5sha256.realty.api.CurrencyFormatter;
 import io.github.md5sha256.realty.api.ExecutorState;
@@ -31,7 +38,7 @@ import io.github.md5sha256.realty.api.event.AuctionPaymentExpiredEvent;
 import io.github.md5sha256.realty.api.event.OfferPaymentExpiredEvent;
 import io.github.md5sha256.realty.api.event.RealtyNotificationEvent;
 import io.github.md5sha256.realty.auth.ActorContexts;
-import io.github.md5sha256.realty.command.AddCommand;
+import io.github.md5sha256.realty.auth.RegionRights;
 import io.github.md5sha256.realty.command.AgentInviteAcceptCommand;
 import io.github.md5sha256.realty.command.AgentInviteCommand;
 import io.github.md5sha256.realty.command.AgentInviteRejectCommand;
@@ -54,11 +61,11 @@ import io.github.md5sha256.realty.command.ListCommand;
 import io.github.md5sha256.realty.command.ModifyCommandGroup;
 import io.github.md5sha256.realty.command.ModuleCommandGroup;
 import io.github.md5sha256.realty.command.OfferCommandGroup;
+import io.github.md5sha256.realty.command.PlotAccessCommandGroup;
 import io.github.md5sha256.realty.command.RedefineCommand;
 import io.github.md5sha256.realty.command.RedefineReplies;
 import io.github.md5sha256.realty.command.RegisterCommand;
 import io.github.md5sha256.realty.command.ReloadCommand;
-import io.github.md5sha256.realty.command.RemoveCommand;
 import io.github.md5sha256.realty.command.RenameCommand;
 import io.github.md5sha256.realty.command.RentCommand;
 import io.github.md5sha256.realty.command.RentableCommand;
@@ -69,6 +76,7 @@ import io.github.md5sha256.realty.command.SetCommandGroup;
 import io.github.md5sha256.realty.command.SignCommand;
 import io.github.md5sha256.realty.command.SubregionCommandGroup;
 import io.github.md5sha256.realty.command.SubregionDialog;
+import io.github.md5sha256.realty.command.SyncCommand;
 import io.github.md5sha256.realty.command.TagCommandGroup;
 import io.github.md5sha256.realty.command.TeleportCommand;
 import io.github.md5sha256.realty.command.TerminateCommand;
@@ -76,7 +84,10 @@ import io.github.md5sha256.realty.command.TransferCommand;
 import io.github.md5sha256.realty.command.UnrentCommand;
 import io.github.md5sha256.realty.command.UnsetCommandGroup;
 import io.github.md5sha256.realty.command.VersionCommand;
+import io.github.md5sha256.realty.command.util.BuyingParty;
 import io.github.md5sha256.realty.command.util.Deadlines;
+import io.github.md5sha256.realty.command.util.OffererFinder;
+import io.github.md5sha256.realty.command.util.OffererSuggestions;
 import io.github.md5sha256.realty.command.util.PartyNameParser;
 import io.github.md5sha256.realty.command.util.PartySuggestions;
 import io.github.md5sha256.realty.command.util.SafeLocationFinder;
@@ -87,6 +98,7 @@ import io.github.md5sha256.realty.database.RealtyBackendImpl;
 import io.github.md5sha256.realty.database.SqlSessionWrapper;
 import io.github.md5sha256.realty.database.maria.MariaDatabase;
 import io.github.md5sha256.realty.economy.BusinessFirmLookup;
+import io.github.md5sha256.realty.economy.BusinessFirmStaff;
 import io.github.md5sha256.realty.economy.EconomyProvider;
 import io.github.md5sha256.realty.economy.FirmLookupRegisteredListener;
 import io.github.md5sha256.realty.economy.HoldingAccount;
@@ -105,9 +117,12 @@ import io.github.md5sha256.realty.listener.SubregionWandListener;
 import io.github.md5sha256.realty.listener.WorldRegistrar;
 import io.github.md5sha256.realty.localisation.MessageContainer;
 import io.github.md5sha256.realty.localisation.MessageKeys;
+import io.github.md5sha256.realty.notify.PartyNotices;
 import io.github.md5sha256.realty.notify.PartyRecipients;
 import io.github.md5sha256.realty.party.FirmLookup;
+import io.github.md5sha256.realty.party.FirmStaff;
 import io.github.md5sha256.realty.party.PartyResolver;
+import io.github.md5sha256.realty.party.PartyType;
 import io.github.md5sha256.realty.schematic.CaptureCooldown;
 import io.github.md5sha256.realty.schematic.CaptureRegistry;
 import io.github.md5sha256.realty.schematic.Occlusion;
@@ -141,6 +156,7 @@ import org.bukkit.plugin.PluginManager;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitScheduler;
+import org.bukkit.scheduler.BukkitTask;
 import org.incendo.cloud.Command;
 import org.incendo.cloud.execution.ExecutionCoordinator;
 import org.incendo.cloud.paper.PaperCommandManager;
@@ -185,6 +201,9 @@ import java.util.logging.Level;
 
 public final class Realty extends JavaPlugin {
 
+    /** How long a property tax cycle waits for closed firms to pass on their plots. */
+    private static final Duration CLOSED_FIRMS_TAX_WAIT = Duration.ofSeconds(60);
+
     private final MessageContainer messageContainer = new MessageContainer();
     private final AtomicReference<Settings> settings = new AtomicReference<>();
     private final AtomicReference<DefaultParties> defaultParties = new AtomicReference<>(DefaultParties.unresolved());
@@ -217,6 +236,10 @@ public final class Realty extends JavaPlugin {
     private FirmLookup firmLookup;
     private PartyResolver partyResolver;
     private PartyNames partyNames;
+    private PartyRecipients partyRecipients;
+    private PartyNotices partyNotices;
+    /** Looks up account names for the query-service module, apart from the database threads. */
+    private ExecutorService accountNameExecutor;
     private SquirrelIdUsernameResolver nameResolver;
     private PlayerNameService playerNameService;
     private ExecutorState executorState;
@@ -229,6 +252,14 @@ public final class Realty extends JavaPlugin {
     private Database database;
     private SignTextApplicator signTextApplicator;
     private RealtyPaperApiImpl paperApi;
+    /** Reads a firm's staff; {@link FirmStaff#NONE} without Treasury. */
+    private FirmStaff firmStaff;
+    private TitleOwners titleOwners;
+    /** {@code null} without Treasury, when no account holds anything. */
+    private @Nullable FirmClosure firmClosure;
+    private PlotAccessSync plotAccessSync;
+    /** Starts {@link #plotAccessSync} every {@code plot-access-sync-seconds}. Guarded by {@code this}. */
+    private @Nullable BukkitTask plotAccessTimer;
     private RealtyEventDispatch eventDispatch;
     private ModuleLifecycleManager<Realty> moduleManager;
     private boolean failedLoad = false;
@@ -340,6 +371,7 @@ public final class Realty extends JavaPlugin {
                 .getMainThreadExecutor(this),
                 Executors.newFixedThreadPool(4, threadFactory),
                 Executors.newThreadPerTaskExecutor(threadFactory));
+        this.accountNameExecutor = TreasuryAccountNameService.newExecutor(threadFactory);
         try {
             this.nameResolver = new SquirrelIdUsernameResolver(
                     new File(getDataFolder(), "profiles.sqlite"),
@@ -389,7 +421,8 @@ public final class Realty extends JavaPlugin {
         this.actorContexts = new ActorContexts(this.treasury, resolveVaultPermission(), this.settings, this.logic);
         boolean firmsSupported = this.treasury != null && BusinessFirmLookup.isSupported(getLogger());
         this.firmLookup = firmsSupported ? new BusinessFirmLookup(getServer()) : FirmLookup.NONE;
-        this.partyResolver = new PartyResolver(getServer(), this.treasury, this.logic, this.firmLookup);
+        this.partyResolver = new PartyResolver(getServer(), this.treasury, this.logic, this.firmLookup,
+                this.holdingAccount);
         this.partyNames = new PartyNames(getServer(), this.treasury, Clock.systemUTC());
         compileLevyCatalog(true);
         if (firmsSupported) {
@@ -428,24 +461,39 @@ public final class Realty extends JavaPlugin {
         RegionContainer regionContainer = WorldGuard.getInstance().getPlatform().getRegionContainer();
         WorldGuardRegionRemoval worldGuardRegionRemoval = new WorldGuardRegionRemoval(
                 regionContainer, this.regionProfileService, getLogger());
+        this.titleOwners = new TitleOwners(this.treasury);
+        this.firmStaff = this.treasury != null ? new BusinessFirmStaff(getServer()) : FirmStaff.NONE;
         this.paperApi = new RealtyPaperApiImpl(
                 getServer(), this.logic, economyProvider, this.executorState, this.database,
                 this.regionProfileService, this.signTextApplicator, this.signCache,
                 () -> this.settings.get().terminationNoticeSeconds(),
                 () -> this.settings.get().subregionMinVolume(), safeLocationFinder,
                 this.playerNameService,
-                new TreasuryAccountNameService(this.treasury, this.executorState.dbExec()),
-                this.actorContexts, this.eventDispatch, this.holdingAccount, this.settlement,
+                new TreasuryAccountNameService(this.treasury, this.firmStaff, this.accountNameExecutor, Clock.systemUTC()),
+                this.actorContexts, this.titleOwners, this.eventDispatch, this.holdingAccount, this.settlement,
                 worldGuardRegionRemoval,
                 regionContainer,
                 new WorldGuardRegionRename(regionContainer, getLogger()),
                 new WorldGuardRegionRedefine(regionContainer, getLogger()),
                 this.captureRegistry, this.captureCooldown, getLogger());
+        this.firmClosure = this.treasury == null ? null : new FirmClosure(this.logic, this.treasury, this.firmStaff,
+                (worldId, regionId) -> WorldGuardRegionResolver.resolve(getServer(), worldId, regionId),
+                this.paperApi, this.paperApi::redrawFromStore, this.partyNames::accountName, this.messageContainer,
+                this.eventDispatch::fireSync, this.executorState.dbExec(), this.executorState.mainThreadExec(),
+                getLogger());
+        this.plotAccessSync = new PlotAccessSync(this.logic, this::passOnClosedFirms,
+                () -> new AccessSources(this.titleOwners, this.firmStaff),
+                (worldId, regionId) -> WorldGuardRegionResolver.resolve(getServer(), worldId, regionId),
+                this.paperApi, this.executorState.dbExec(), this.executorState.mainThreadExec(),
+                () -> this.settings.get().profileReapplyPerTick(), getLogger());
         reportStuckSalePayments();
         this.moduleManager = new ModuleLifecycleManager<>(this,
                 new ModuleLoader(getDataFolder().toPath().resolve("modules")),
                 Realty.class.getName(),
                 getLogger());
+        this.partyRecipients = new PartyRecipients(getServer(), this.treasury, resolveVaultPermission(), this.settings);
+        this.partyNotices = new PartyNotices(this.eventDispatch, this.partyRecipients, this.partyNames,
+                this.messageContainer, this.executorState, getLogger());
         scheduleTasks();
         // Once, on the first tick: after every plugin has enabled, so WorldEdit has its
         // block data, and before any player can run a capture. The capture's encode asks
@@ -499,6 +547,10 @@ public final class Realty extends JavaPlugin {
                 ex.printStackTrace();
             }
         }
+        if (this.accountNameExecutor != null) {
+            // Not waited for: it only reads names, through Treasury's and Business's own connections.
+            this.accountNameExecutor.shutdownNow();
+        }
         if (this.database != null) {
             try {
                 this.database.close();
@@ -515,7 +567,8 @@ public final class Realty extends JavaPlugin {
         if (treasuryRegistration != null) {
             getServer().getPluginManager().registerEvents(
                     new PropertyTaxListener(this.database, treasuryRegistration.getProvider(),
-                            this.taxSettings, getLogger()), this);
+                            this.taxSettings, this::passOnClosedFirms, CLOSED_FIRMS_TAX_WAIT,
+                            name -> this.partyResolver.resolve(name, PartyType.ALL, null), getLogger()), this);
             getLogger().info("Registered property tax listener (daily cycle)");
         }
     }
@@ -601,17 +654,16 @@ public final class Realty extends JavaPlugin {
                 scheduler.runTask(this, () -> {
                     for (RealtyBackend.ExpiredBiddingAuction auction : endedAuctions) {
                         WorldGuardRegion wgRegion = WorldGuardRegionResolver.resolve(getServer(), auction.worldId(), auction.worldGuardRegionId());
-                        if (auction.winnerId() != null) {
-                            this.eventDispatch.fireSync(new RealtyNotificationEvent(
-                                    List.of(auction.winnerId()),
+                        RealtyBackend.Placed winner = auction.winner();
+                        if (winner != null) {
+                            this.partyNotices.toPlaced(List.of(winner), wgRegion,
                                     MessageKeys.NOTIFICATION_AUCTION_WON,
                                     this.messageContainer.messageFor(MessageKeys.NOTIFICATION_AUCTION_WON,
                                             Placeholder.unparsed("region", auction.worldGuardRegionId()),
                                             Placeholder.unparsed("total", CurrencyFormatter.format(auction.totalDue())),
                                             Placeholder.unparsed("price", CurrencyFormatter.format(auction.price())),
                                             Deadlines.placeholder(this.messageContainer,
-                                                    this.settings.get().dateFormat(), auction.paymentDeadline())),
-                                    wgRegion));
+                                                    this.settings.get().dateFormat(), auction.paymentDeadline())));
                         } else {
                             this.eventDispatch.fireSync(new RealtyNotificationEvent(
                                     List.of(auction.auctioneerId()),
@@ -622,7 +674,8 @@ public final class Realty extends JavaPlugin {
                         }
                         if (wgRegion != null) {
                             this.eventDispatch.fireSync(new AuctionEndedEvent(
-                                    wgRegion, auction.winnerId(), auction.auctioneerId()));
+                                    wgRegion, winner == null ? null : winner.party(),
+                                    winner == null ? null : winner.placedBy(), auction.auctioneerId()));
                         }
                         // Bidding has closed, which flags and signs can show.
                         this.paperApi.redrawFromStore(auction.worldGuardRegionId(), auction.worldId());
@@ -632,22 +685,24 @@ public final class Realty extends JavaPlugin {
             // Each expiry recorded its refund with the expiry itself. It is tried here at once, off
             // the main thread, and its event fired there; a failure is retried like any refund.
             for (RealtyBackend.ExpiredBidPayment payment : this.logic.clearExpiredBidPayments()) {
-                SaleSettlement.ExpiryRefund refund = settleExpiry(payment.refundId(), payment.bidderId(),
+                SaleSettlement.ExpiryRefund refund = settleExpiry(payment.refundId(), payment.bidder(),
                         payment.refundAmount(), payment.regionId(), payment.worldId(), "bid-expired");
                 scheduler.runTask(this, () -> this.eventDispatch.fireSync(new AuctionPaymentExpiredEvent(
                         payment.regionId(), payment.worldId(),
                         WorldGuardRegionResolver.resolve(getServer(), payment.worldId(), payment.regionId()),
-                        payment.bidderId(), refund.amount(), refund.paid(), payment.oldRules())));
+                        payment.bidder().party(), payment.bidder().placedBy(), refund.amount(), refund.paid(),
+                        payment.oldRules())));
                 // With no runner-up left the auction has ended, which flags and signs can show.
                 this.paperApi.redrawFromStore(payment.regionId(), payment.worldId());
             }
             for (RealtyBackend.ExpiredOfferPayment payment : this.logic.clearExpiredOfferPayments()) {
-                SaleSettlement.ExpiryRefund refund = settleExpiry(payment.refundId(), payment.offererId(),
+                SaleSettlement.ExpiryRefund refund = settleExpiry(payment.refundId(), payment.offerer(),
                         payment.refundAmount(), payment.regionId(), payment.worldId(), "offer-expired");
                 scheduler.runTask(this, () -> this.eventDispatch.fireSync(new OfferPaymentExpiredEvent(
                         payment.regionId(), payment.worldId(),
                         WorldGuardRegionResolver.resolve(getServer(), payment.worldId(), payment.regionId()),
-                        payment.offererId(), refund.amount(), refund.paid(), payment.oldRules())));
+                        payment.offerer().party(), payment.offerer().placedBy(), refund.amount(), refund.paid(),
+                        payment.oldRules())));
             }
             // Sales paid in full whose finalize failed or never ran, then the payouts of completed
             // sales and refunds that failed before. Each is cheap when nothing is due.
@@ -793,16 +848,17 @@ public final class Realty extends JavaPlugin {
      * Tries an expiry's refund at once. A failure here, even an unexpected one, leaves the refund
      * row pending for the next run, and the event says it was not paid.
      */
-    private @NotNull SaleSettlement.ExpiryRefund settleExpiry(@Nullable Integer refundId, @NotNull UUID buyerId,
+    private @NotNull SaleSettlement.ExpiryRefund settleExpiry(@Nullable Integer refundId,
+                                                              @NotNull RealtyBackend.Placed buyer,
                                                               double amount, @NotNull String regionName,
                                                               @Nullable UUID worldId, @NotNull String reason) {
         try {
-            return this.settlement.settleExpiry(refundId, buyerId, amount, regionName, worldId, reason);
+            return this.settlement.settleExpiry(refundId, buyer, amount, regionName, worldId, reason);
         } catch (RuntimeException ex) {
             // The refund row was written with the expiry. If the failure came before its claim, it is
             // still pending and is retried; after it, the row stays claimed and is never retried.
             getLogger().log(Level.SEVERE, "Settling refund #" + refundId + " of " + CurrencyFormatter.format(amount)
-                    + " to " + buyerId + " for " + regionName + " failed. If it was already claimed it is stuck"
+                    + " to " + buyer.party() + " for " + regionName + " failed. If it was already claimed it is stuck"
                     + " as 'paying' and needs an admin (it is listed at the next startup); otherwise it is tried"
                     + " again.", ex);
             return new SaleSettlement.ExpiryRefund(refundId == null ? 0 : amount, false);
@@ -875,6 +931,30 @@ public final class Realty extends JavaPlugin {
     private void onFirstTick() {
         this.firstTickRan = true;
         reresolveParties();
+        // Not before now: Business enables after Realty.
+        syncPlotAccess();
+        restartPlotAccessTimer();
+    }
+
+    private @NotNull CompletableFuture<Void> passOnClosedFirms() {
+        FirmClosure closure = this.firmClosure;
+        return closure == null ? CompletableFuture.completedFuture(null) : closure.passOn();
+    }
+
+    private void syncPlotAccess() {
+        this.plotAccessSync.run().exceptionally(ex -> {
+            getLogger().log(Level.WARNING, "Could not sync who may build on each plot; it will be tried again", ex);
+            return null;
+        });
+    }
+
+    /** Starts the timer, or restarts it when the interval may have changed. */
+    private synchronized void restartPlotAccessTimer() {
+        if (this.plotAccessTimer != null) {
+            this.plotAccessTimer.cancel();
+        }
+        long ticks = Tick.tick().fromDuration(Duration.ofSeconds(this.settings.get().plotAccessSyncSeconds()));
+        this.plotAccessTimer = getServer().getScheduler().runTaskTimer(this, this::syncPlotAccess, ticks, ticks);
     }
 
     /**
@@ -1033,6 +1113,7 @@ public final class Realty extends JavaPlugin {
         this.taxSettings.set(loadTaxSettings());
         this.feeSettings.set(loadFeeSettings());
         reresolveParties();
+        restartPlotAccessTimer();
         reloadMessages();
         warnOrphanedTags();
         reloadModules();
@@ -1127,44 +1208,57 @@ public final class Realty extends JavaPlugin {
         String version = getPluginMeta().getVersion();
         var helpCommand = new HelpCommand(messageContainer);
 
+        RegionRights regionRights = new RegionRights(this.actorContexts, this.logic, executorState);
         SubregionWand subregionWand = new SubregionWand(this, this.settings);
         SubregionWandManager subregionWandManager = new SubregionWandManager();
         RedefineReplies redefineReplies = new RedefineReplies(messageContainer, this.eventDispatch);
         SubregionDialog subregionDialog = new SubregionDialog(paperApi, executorState,
                 this.database, subregionWandManager, this.settings, this.realtyTags,
-                messageContainer, this.actorContexts, redefineReplies);
+                messageContainer, this.actorContexts, regionRights, redefineReplies, this.partyNames);
         PluginManager pluginManager = getServer().getPluginManager();
         pluginManager.registerEvents(
                 new SubregionWandListener(this, subregionWand, subregionWandManager,
                         messageContainer), this);
-        PartyRecipients partyRecipients =
-                new PartyRecipients(getServer(), this.treasury, resolveVaultPermission(), this.settings);
         pluginManager.registerEvents(
-                new RegionNotificationListener(this.eventDispatch, messageContainer, this.partyNames,
-                        partyRecipients, executorState, this.settings, getLogger()), this);
+                new RegionNotificationListener(messageContainer, this.partyNames, this.partyNotices, this.settings,
+                        Clock.systemUTC()), this);
 
         PartySuggestions partyNameSuggestions = new PartySuggestions(getServer(), this.treasury, this.firmLookup, this.logic,
                 executorState.dbExec(), Clock.systemUTC());
         SuggestionProvider<Source> partySuggestions = partyNameSuggestions.parties();
         SetRouter setRouter = new SetRouter(paperApi, this.actorContexts, messageContainer, executorState,
                 getLogger());
+        AccessNames accessNames = new AccessNames(this.firmStaff, this.partyNames::accountName);
+        BuyingParty buyingParty = new BuyingParty(this.partyResolver, this.actorContexts,
+                partyNameSuggestions.spendable(), paperApi, accessNames, this.partyNames, executorState, messageContainer);
+        OffererFinder offererFinder = new OffererFinder(paperApi, this.partyResolver, this.actorContexts, buyingParty,
+                accessNames, this.partyNames, executorState, messageContainer);
         List<CustomCommandBean> commands = List.of(
                 new VersionCommand(version),
-                new AddCommand(getServer(), messageContainer),
-                new AgentInviteCommand(getServer(), paperApi, this.actorContexts, executorState, messageContainer,
+                new PlotAccessCommandGroup(regionRights,
+                        new PlotAccessResolver(this.partyResolver, this.firmLookup, this.firmStaff, this.logic,
+                                this.partyNames::display, this.partyNames::accountName),
+                        new PlotAccessEditor(this.logic, this.plotAccessSync,
+                                () -> new AccessSources(this.titleOwners, this.firmStaff), this.paperApi,
+                                executorState.dbExec(), executorState.mainThreadExec()),
+                        accessNames, partySuggestions, executorState, messageContainer),
+                new AgentInviteCommand(getServer(), paperApi, this.actorContexts, regionRights, executorState, messageContainer,
                         this.eventDispatch, this.partyNames),
                 new AgentInviteAcceptCommand(paperApi, this.actorContexts, executorState, messageContainer,
                         this.eventDispatch),
                 new AgentInviteRejectCommand(paperApi, messageContainer, this.eventDispatch),
-                new AgentInviteWithdrawCommand(getServer(), paperApi, messageContainer, this.eventDispatch, this.partyNames),
-                new AgentRemoveCommand(getServer(), paperApi, messageContainer, this.eventDispatch, this.partyNames),
+                new AgentInviteWithdrawCommand(getServer(), paperApi, regionRights, executorState, messageContainer,
+                        this.eventDispatch, this.partyNames),
+                new AgentRemoveCommand(getServer(), paperApi, regionRights, executorState, messageContainer,
+                        this.eventDispatch, this.partyNames),
                 new AuctionCommandGroup(paperApi,
                         this.actorContexts,
+                        buyingParty,
                         executorState,
                         this.settings,
                         messageContainer,
                         this.partyNames),
-                new BuyCommand(paperApi, this.actorContexts, executorState, messageContainer, this.eventDispatch,
+                new BuyCommand(paperApi, buyingParty, executorState, messageContainer, this.eventDispatch,
                         this.partyNames),
                 new CreateCommand(getServer(), paperApi, this.defaultParties, this.partyResolver, partySuggestions,
                         executorState, messageContainer, this.eventDispatch),
@@ -1186,18 +1280,23 @@ public final class Realty extends JavaPlugin {
                         this.realtyTags,
                         messageContainer,
                         this.partyNames,
+                        this.logic,
+                        accessNames,
                         getLogger()),
                 new ListCommand(paperApi, this.partyResolver, partySuggestions, executorState,
                         messageContainer, this.partyNames),
                 new OfferCommandGroup(getServer(),
                         paperApi,
                         this.actorContexts,
+                        offererFinder,
+                        new OffererSuggestions(offererFinder, buyingParty, executorState, Clock.systemUTC()),
+                        buyingParty,
                         executorState,
                         messageContainer,
                         this.partyNames,
                         this.settings),
                 new FeeCommandGroup(paperApi, this.actorContexts, this.partyResolver, partySuggestions,
-                        executorState, messageContainer, this.partyNames, partyRecipients, this.eventDispatch,
+                        executorState, messageContainer, this.partyNames, this.partyRecipients, this.eventDispatch,
                         getLogger()),
                 new LevyCommandGroup(paperApi, this.actorContexts, executorState, messageContainer,
                         this.partyNames),
@@ -1206,6 +1305,7 @@ public final class Realty extends JavaPlugin {
                 new RentableCommand(paperApi, this.actorContexts, executorState, messageContainer),
                 new UnrentCommand(paperApi, messageContainer, this.eventDispatch),
                 new SchematicCommandGroup(this.logic,
+                        regionRights,
                         this.executorState,
                         new TickScheduler.Bukkit(this),
                         this.captureCooldown,
@@ -1220,14 +1320,15 @@ public final class Realty extends JavaPlugin {
                         this.eventDispatch, this.partyNames),
                 new TerminateCommand(paperApi, this.actorContexts, executorState, messageContainer,
                         this.eventDispatch),
-                new TransferCommand(getServer(), paperApi, messageContainer, this.eventDispatch, this.partyNames),
+                new TransferCommand(paperApi, regionRights, this.partyResolver, partySuggestions,
+                        executorState, messageContainer, this.eventDispatch, this.partyNames),
                 new UnsetCommandGroup(paperApi, messageContainer, setRouter),
                 new ModuleCommandGroup(this.moduleManager, executorState, messageContainer),
+                new SyncCommand(this.plotAccessSync, messageContainer),
                 new ReloadCommand(executorState, () -> {
                     performReload();
                     return null;
                 }, messageContainer),
-                new RemoveCommand(getServer(), messageContainer),
                 new SignCommand(getServer(), paperApi, this.actorContexts, executorState, messageContainer),
                 new TeleportCommand(getServer(), getLogger(), paperApi, this.settings, messageContainer, safeLocationFinder),
                 new SubregionCommandGroup(subregionWand, subregionWandManager, subregionDialog,

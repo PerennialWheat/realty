@@ -16,6 +16,7 @@ public final class MessageKeys {
     public static final String COMMON_ACTION_CANCELLED = "common.action-cancelled";
 
     // party
+    public static final String PARTY_NOTICE = "party.notice";
     public static final String PARTY_UNKNOWN_ACCOUNT = "party.unknown-account";
     public static final String PARTY_ACCOUNT_AMBIGUOUS = "party.account-ambiguous";
     public static final String PARTY_ARCHIVED_ACCOUNT = "party.archived-account";
@@ -31,8 +32,19 @@ public final class MessageKeys {
     public static final String PARTY_EMPTY_NAME = "party.empty-name";
     public static final String PARTY_PERSONAL_ACCOUNT_ID = "party.personal-account-id";
     public static final String PARTY_AMBIGUOUS_NAME = "party.ambiguous-name";
+    public static final String PARTY_OFFERER_NEEDS_PREFIX = "party.offerer-needs-prefix";
     public static final String PARTY_NOT_FOUND = "party.not-found";
     public static final String PARTY_INVALID_ID = "party.invalid-id";
+    public static final String SYNC_STARTED = "sync.started";
+    public static final String SYNC_FINISHED = "sync.finished";
+    public static final String SYNC_PROBLEM = "sync.problem";
+
+    public static final String ACCESS_UNKNOWN_ROLE = "access.unknown-role";
+    public static final String ACCESS_NAME_NEEDS_PREFIX = "access.name-needs-prefix";
+    public static final String ACCESS_ROLE_NEEDS_PREFIX = "access.role-needs-prefix";
+    public static final String ACCESS_BUSINESS_REQUIRED = "access.business-required";
+
+    public static final String PARTY_HOLDING_ACCOUNT = "party.holding-account";
     public static final String PARTY_UNKNOWN_ID = "party.unknown-id";
     public static final String PARTY_NOT_ACCEPTED = "party.not-accepted";
     public static final String PARTY_PLAYER_NOT_FOUND = "party.player-not-found";
@@ -43,6 +55,7 @@ public final class MessageKeys {
     public static final String GROUP_UNMAPPED = "group.unmapped";
     public static final String GROUP_NOT_MAPPED = "group.not-mapped";
     public static final String GROUP_STILL_IN_USE = "group.still-in-use";
+    public static final String GROUP_MONEY_MOVING = "group.money-moving";
     public static final String GROUP_LIST_ENTRY = "group.list-entry";
     public static final String GROUP_LIST_EMPTY = "group.list-empty";
 
@@ -59,6 +72,12 @@ public final class MessageKeys {
     public static final String ADD_CHECK_PERMISSIONS_ERROR = "add.check-permissions-error";
     public static final String ADD_NO_PERMISSION = "add.no-permission";
     public static final String ADD_SUCCESS = "add.success";
+    public static final String ADD_SUCCESS_STAFF = "add.success-staff";
+    public static final String ADD_SUCCESS_ROLE = "add.success-role";
+    public static final String ADD_SUCCESS_GOVERNMENT = "add.success-government";
+    public static final String ADD_SUCCESS_GROUP = "add.success-group";
+    public static final String ADD_ALREADY_ADDED = "add.already-added";
+    public static final String ADD_NOT_REGISTERED = "add.not-registered";
 
     // agent-invite
     public static final String AGENT_INVITE_SUCCESS = "agent-invite.success";
@@ -74,6 +93,7 @@ public final class MessageKeys {
     public static final String AGENT_INVITE_ACCEPT_SUCCESS = "agent-invite-accept.success";
     public static final String AGENT_INVITE_ACCEPT_NOT_FOUND = "agent-invite-accept.not-found";
     public static final String AGENT_INVITE_ACCEPT_ALREADY_AGENT = "agent-invite-accept.already-agent";
+    public static final String AGENT_INVITE_ACCEPT_IS_TITLEHOLDER = "agent-invite-accept.is-titleholder";
     public static final String AGENT_INVITE_ACCEPT_IS_AUTHORITY = "agent-invite-accept.is-authority";
     public static final String AGENT_INVITE_ACCEPT_ERROR = "agent-invite-accept.error";
 
@@ -133,8 +153,14 @@ public final class MessageKeys {
     public static final String BUY_SUCCESS = "buy.success";
     public static final String BUY_TRANSFER_FAILED = "buy.transfer-failed";
 
+    // buy-as
+    public static final String BUY_AS_NOT_ALLOWED = "buy-as.not-allowed";
+    public static final String BUY_AS_NOT_ANOTHER_PLAYER = "buy-as.not-another-player";
+    public static final String BUY_AS_HINT = "buy-as.hint";
+
     // cancel-auction
     public static final String CANCEL_AUCTION_NO_AUCTION = "cancel-auction.no-auction";
+    public static final String CANCEL_AUCTION_NO_PERMISSION = "cancel-auction.no-permission";
     public static final String CANCEL_AUCTION_SUCCESS = "cancel-auction.success";
     public static final String CANCEL_AUCTION_ERROR = "cancel-auction.error";
 
@@ -276,12 +302,14 @@ public final class MessageKeys {
     public static final String OFFERS_INBOUND_NO_OFFERS = "offers-inbound.no-offers";
     public static final String OFFERS_INBOUND_HEADER = "offers-inbound.header";
     public static final String OFFERS_INBOUND_ENTRY = "offers-inbound.entry";
+    public static final String OFFERS_INBOUND_ENTRY_HELD_BY = "offers-inbound.entry-held-by";
     public static final String OFFERS_INBOUND_ERROR = "offers-inbound.error";
 
     // offers-list
     public static final String OFFERS_LIST_NO_OFFERS = "offers-list.no-offers";
     public static final String OFFERS_LIST_HEADER = "offers-list.header";
     public static final String OFFERS_LIST_ENTRY = "offers-list.entry";
+    public static final String OFFERS_LIST_ENTRY_AS = "offers-list.entry-as";
     public static final String OFFERS_LIST_ERROR = "offers-list.error";
 
     // pay-bid
@@ -345,6 +373,13 @@ public final class MessageKeys {
     public static final String REMOVE_CHECK_PERMISSIONS_ERROR = "remove.check-permissions-error";
     public static final String REMOVE_NO_PERMISSION = "remove.no-permission";
     public static final String REMOVE_SUCCESS = "remove.success";
+    public static final String REMOVE_SUCCESS_STAFF = "remove.success-staff";
+    public static final String REMOVE_SUCCESS_ROLE = "remove.success-role";
+    public static final String REMOVE_SUCCESS_GOVERNMENT = "remove.success-government";
+    public static final String REMOVE_SUCCESS_GROUP = "remove.success-group";
+    public static final String REMOVE_UNCONFIRMED = "remove.unconfirmed";
+    public static final String REMOVE_NOT_FOUND = "remove.not-found";
+    public static final String REMOVE_HELD_THROUGH_ENTRY = "remove.held-through-entry";
 
     // extend
     public static final String EXTEND_SUCCESS = "extend.success";
@@ -456,6 +491,7 @@ public final class MessageKeys {
     public static final String SET_AUTHORITY_UPDATE_FAILED = "set-authority.update-failed";
 
     // set-titleholder
+    public static final String SET_TITLEHOLDER_NOT_ALLOWED_TO_GIVE = "set-titleholder.not-allowed-to-give";
     public static final String SET_TITLEHOLDER_SUCCESS = "set-titleholder.success";
     public static final String SET_TITLEHOLDER_NO_FREEHOLD_CONTRACT = "set-titleholder.no-freehold-contract";
     public static final String SET_TITLEHOLDER_UPDATE_FAILED = "set-titleholder.update-failed";
@@ -464,6 +500,7 @@ public final class MessageKeys {
     public static final String SET_TITLEHOLDER_SALE_IN_PAYMENT = "set-titleholder.sale-in-payment";
 
     // transfer
+    public static final String TRANSFER_NOT_ALLOWED_TO_GIVE = "transfer.not-allowed-to-give";
     public static final String TRANSFER_SUCCESS = "transfer.success";
     public static final String TRANSFER_NO_FREEHOLD_CONTRACT = "transfer.no-freehold-contract";
     public static final String TRANSFER_UPDATE_FAILED = "transfer.update-failed";
@@ -511,6 +548,7 @@ public final class MessageKeys {
     public static final String SUBREGION_REGION_EXISTS = "subregion.region-exists";
     public static final String SUBREGION_INVALID_NAME = "subregion.invalid-name";
     public static final String SUBREGION_NO_FREEHOLD = "subregion.no-freehold";
+    public static final String SUBREGION_PARENT_TITLE_CHANGED = "subregion.parent-title-changed";
     public static final String SUBREGION_NOT_TITLEHOLDER = "subregion.not-titleholder";
     public static final String SUBREGION_EXCEEDS_BOUNDS = "subregion.exceeds-bounds";
     public static final String SUBREGION_OVERLAPS_SIBLING = "subregion.overlaps-sibling";
@@ -712,6 +750,7 @@ public final class MessageKeys {
     public static final String NOTIFICATION_SALE_PAYOUT = "notification.sale-payout";
     public static final String NOTIFICATION_SALE_PROCEEDS = "notification.sale-proceeds";
     public static final String NOTIFICATION_SALE_PROCEEDS_NO_FEES = "notification.sale-proceeds-no-fees";
+    public static final String NOTIFICATION_FIRM_CLOSED = "notification.firm-closed";
     public static final String NOTIFICATION_REFUND_PAID = "notification.refund-paid";
     public static final String NOTIFICATION_FEE_AWAITING_APPROVAL = "notification.fee-awaiting-approval";
 

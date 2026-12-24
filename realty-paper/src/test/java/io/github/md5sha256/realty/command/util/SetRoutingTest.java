@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 
 import java.time.LocalDateTime;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -40,7 +41,7 @@ class SetRoutingTest {
         return lease(Party.personal(LANDLORD), tenant, termination);
     }
 
-    private static FreeholdContractEntity freehold(UUID titleHolder) {
+    private static FreeholdContractEntity freehold(Party titleHolder) {
         return new FreeholdContractEntity(1, AUTHORITY, titleHolder, null, false);
     }
 
@@ -124,7 +125,7 @@ class SetRoutingTest {
 
     @Test
     void tenureOfFreehold() {
-        Assertions.assertEquals(Tenure.FREEHOLD, SetRouting.tenureOf(freehold(TITLE_HOLDER), null));
+        Assertions.assertEquals(Tenure.FREEHOLD, SetRouting.tenureOf(freehold(Party.personal(TITLE_HOLDER)), null));
     }
 
     @Test
@@ -135,13 +136,19 @@ class SetRoutingTest {
     @Test
     void holderOfLeaseIsItsLandlord() {
         Assertions.assertEquals(Party.personal(LANDLORD),
-                SetRouting.holderOf(freehold(TITLE_HOLDER), lease(TENANT, null)));
+                SetRouting.holderOf(freehold(Party.personal(TITLE_HOLDER)), lease(TENANT, null)));
     }
 
     @Test
     void holderOfSoldFreeholdIsItsTitleHolder() {
         Assertions.assertEquals(Party.personal(TITLE_HOLDER),
-                SetRouting.holderOf(freehold(TITLE_HOLDER), null));
+                SetRouting.holderOf(freehold(Party.personal(TITLE_HOLDER)), null));
+    }
+
+    @Test
+    void holderOfAFreeholdSoldToAnAccountIsThatAccount() {
+        Party firm = Party.account(42, AccountKind.BUSINESS);
+        Assertions.assertEquals(firm, SetRouting.holderOf(freehold(firm), null));
     }
 
     @Test
@@ -181,5 +188,19 @@ class SetRoutingTest {
     void consoleCannotProposeForAnAccountLandlord() {
         Assertions.assertFalse(SetRouting.canPropose(ActorContext.console(),
                 lease(ACCOUNT, TENANT, null)));
+    }
+
+    @Test
+    void give_toAFirmYouAreNotAnAuthorizerOf_isRefused() {
+        Party firm = Party.account(7, AccountKind.BUSINESS);
+        UUID player = UUID.randomUUID();
+
+        Assertions.assertFalse(SetRouting.mayGive(ActorContext.player(player, false), firm));
+        Assertions.assertFalse(SetRouting.mayGive(new ActorContext(player, Set.of(firm), Set.of(), false), firm),
+                "a plain member may not");
+        Assertions.assertTrue(SetRouting.mayGive(new ActorContext(player, Set.of(firm), Set.of(firm), false), firm));
+        Assertions.assertTrue(SetRouting.mayGive(ActorContext.player(player, true), firm), "an admin may");
+        Assertions.assertTrue(SetRouting.mayGive(ActorContext.player(player, false),
+                Party.personal(UUID.randomUUID())), "a player needs no consent");
     }
 }
