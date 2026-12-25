@@ -18,8 +18,8 @@ import java.util.Locale;
 import java.util.UUID;
 
 /**
- * Permission checks matching Paper's command nodes: operators (permission level 2+, which includes
- * the server console) pass every check; other players need the LuckPerms node (realty.command.*,
+ * Permission checks matching Paper's command nodes: operators (permission level 2+) pass by default.
+ * Other players need the LuckPerms node (realty.command.*,
  * realty.bypass.*, realty.tag.*). Unregistered nodes default to OP, as they do on Paper.
  */
 public final class Permissions {
@@ -30,36 +30,28 @@ public final class Permissions {
     }
 
     public static boolean isAdmin(CommandSourceStack source) {
-        return source.hasPermission(2) || (source.getPlayer() != null && luckPermsHas(source.getPlayer().getUUID(), "realty.admin"));
+        return has(source, "realty.admin");
     }
 
-    /** Whether the source holds {@code node}. Console and operators always do. */
+    /** An explicit player permission overrides the vanilla operator default. */
     public static boolean has(CommandSourceStack source, String node) {
-        if (source.hasPermission(2)) {
-            return true;
-        }
         ServerPlayer player = source.getPlayer();
-        if (player == null) {
-            return true; // console / command blocks
-        }
-        return luckPermsHas(player.getUUID(), node);
+        Boolean explicit = player == null ? null : luckPermsValue(player.getUUID(), node);
+        return explicit != null ? explicit : source.hasPermission(2);
     }
 
     /** A tag permission with its configured default (OP, TRUE or FALSE). */
     public static boolean hasWithDefault(CommandSourceStack source, String node,
                                          io.github.md5sha256.realty.settings.TagPermission.PermissionDefault fallback) {
-        if (source.hasPermission(2)) {
-            return true;
-        }
         ServerPlayer player = source.getPlayer();
-        if (player == null) {
-            return true;
-        }
+        if (player == null) return source.hasPermission(2);
         Boolean explicit = luckPermsValue(player.getUUID(), node);
-        if (explicit != null) {
-            return explicit;
-        }
-        return fallback == io.github.md5sha256.realty.settings.TagPermission.PermissionDefault.TRUE;
+        if (explicit != null) return explicit;
+        return switch (fallback) {
+            case TRUE -> true;
+            case FALSE -> false;
+            case OP -> source.hasPermission(2);
+        };
     }
 
     /** For command nodes with default OP: true for operators/console, else the LuckPerms value. */
@@ -111,7 +103,7 @@ public final class Permissions {
         try {
             User user = lp.getUserManager().getUser(uuid);
             if (user == null) {
-                return false;
+                return null;
             }
             QueryOptions options = user.getQueryOptions();
             ServerPlayer player = onlinePlayer(uuid);
@@ -122,8 +114,9 @@ public final class Permissions {
                     options = contextual;
                 }
             }
-            return user.getCachedData().getPermissionData(options)
-                    .checkPermission(permission.toLowerCase(Locale.ROOT)).asBoolean();
+            var result = user.getCachedData().getPermissionData(options)
+                    .checkPermission(permission.toLowerCase(Locale.ROOT));
+            return result == net.luckperms.api.util.Tristate.UNDEFINED ? null : result.asBoolean();
         } catch (RuntimeException | LinkageError failure) {
             return null;
         }
