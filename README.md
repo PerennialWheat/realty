@@ -1,3 +1,6 @@
+**NeoForge branch** — Start with [the Java 21 build instructions](realty-neoforge/README.md).
+The Paper modules below remain as upstream references.
+
 # Realty
 
 Realty is a real estate economy for [Paper](https://papermc.io/) Minecraft servers, built on

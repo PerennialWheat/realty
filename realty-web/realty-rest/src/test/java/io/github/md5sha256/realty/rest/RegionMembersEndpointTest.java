@@ -48,7 +48,7 @@ class RegionMembersEndpointTest {
     private ModuleClient module() {
         ModuleClient delegate = TestServers.regionQueryModule(NAMES, Map.of(), null, null, MEMBERS);
         return (ModuleClient) Proxy.newProxyInstance(ModuleClient.class.getClassLoader(),
-                new Class<?>[]{ModuleClient.class}, (_, method, args) -> {
+                new Class<?>[]{ModuleClient.class}, (proxyInstance, method, args) -> {
                     switch (method.getName()) {
                         case "names" -> this.asked.addAll((Collection<?>) args[0]);
                         case "accountNames" -> {

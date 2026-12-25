@@ -248,7 +248,7 @@ public final class SaleFeeResolver {
      */
     public static @NotNull PartyKind authorityKind(@NotNull Party authority) {
         return switch (authority) {
-            case Party.Personal _ -> PartyKind.PERSONAL;
+            case Party.Personal personal -> PartyKind.PERSONAL;
             case Party.Account account -> PartyKind.of(account.kind());
             case Party.Group group -> PartyKind.of(group.accountKind());
         };

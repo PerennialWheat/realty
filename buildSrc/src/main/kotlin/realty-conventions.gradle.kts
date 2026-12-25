@@ -15,53 +15,12 @@ group = "io.github.md5sha256"
 // error. A distinct name has no such ambiguity.
 version = (findProperty("releaseVersion") ?: "2.7.1-SNAPSHOT").toString()
 
-val targetJavaVersion = 25
+val targetJavaVersion = 21
 
 java.toolchain.languageVersion.set(JavaLanguageVersion.of(targetJavaVersion))
 
 repositories {
-    mavenLocal()
     mavenCentral()
-    maven {
-        name = "democracycraft-snapshots"
-        url = uri("https://maven.democracycraft.net/snapshots")
-    }
-    maven {
-        name = "democracycraft-releases"
-        url = uri("https://maven.democracycraft.net/releases")
-    }
-    maven {
-        name = "papermc-repo"
-        url = uri("https://repo.papermc.io/repository/maven-public/")
-    }
-    maven {
-        name = "mccities-releases"
-        url = uri("https://maven.minecraftcitiesnetwork.com/releases")
-    }
-    maven {
-        name = "mccities-snapshots"
-        url = uri("https://maven.minecraftcitiesnetwork.com/snapshots")
-    }
-    maven {
-        name = "jitpack"
-        url = uri("https://jitpack.io")
-    }
-    maven {
-        name = "enginehub"
-        url = uri("https://maven.enginehub.org/repo/")
-    }
-    maven {
-        name = "essentialsx"
-        url = uri("https://repo.essentialsx.net/releases/")
-    }
-    maven {
-        name = "paradaux-releases"
-        url = uri("https://repo.paradaux.io/releases")
-    }
-    maven {
-        name = "paradaux-snapshots"
-        url = uri("https://repo.paradaux.io/snapshots")
-    }
 }
 
 // Import hygiene: unused, redundant and star imports, and import order. The rules and the

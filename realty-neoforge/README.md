@@ -8,34 +8,25 @@ backend, and moves money through Treasury.
 
 ## Build
 
-Requirements: JDK 21 (the build uses a Java 21 toolchain and `--release 21`), network access to
-Maven Central, the NeoForged Maven and cursemaven.
+Run from the Realty repository root with Java 21. Use the economy checkout containing
+this submodule or pass `-Phibernia.economyDir=/absolute/path/to/hibernia-economy`.
+The composite build compiles Treasury, Treasury API and Business API locally. Install
+the matching Elements-Vault checkout next to the economy checkout.
 
 ```powershell
-cd realty-neoforge
-.\gradlew.bat build          # compiles + builds the shadow jar
-# output: build/libs/realty-1.0.0-neoforge.jar
+.\gradlew.bat :realty-neoforge:shadowJar
+.\gradlew.bat :realty-web:realty-web-dist:shadowJar
+.\gradlew.bat build
 ```
 
-The wrapper (`gradlew`, `gradlew.bat`, `gradle/wrapper`) is copied from the monorepo root
-(Gradle 9.9.4). The plain unshaded `jar` task is disabled so only the shadow jar is produced.
+The full backend test suite requires Docker for MariaDB Testcontainers. On hosts without
+Docker use `./gradlew build -PskipDockerTests` to run the remaining checks.
+The mod shades the shared backend and relocates its runtime libraries. The server
+supplies Treasury, Business, WorldGuard, WorldEdit and LuckPerms classes.
 
-Bundled and relocated under `io.github.md5sha256.realty.shaded.*` in the shadow jar:
-`org.apache.ibatis`, `org.mybatis` (3.6.0, as required by the 2.7.0 backend), `org.mariadb`,
-`org.spongepowered`, `org.yaml.snakeyaml`, `io.leangen.geantyref`, `org.jetbrains.annotations`,
-`org.intellij.lang`, `com.fasterxml.jackson`, `net.kyori` (Adventure + MiniMessage 4.26.1).
-NeoForge/Minecraft platform jars and Google/SLF4J/Log4j/Gson classes are not bundled.
-`META-INF/services` entries (including `java.sql.Driver`) are merged and rewritten to the relocated
-driver. All class files are Java 21 (major version 65).
-
-`libs/treasury-api-3.0.0-SNAPSHOT.jar` and `libs/business-api-4.0.0-SNAPSHOT.jar` are snapshots of
-the monorepo's API modules used as `compileOnly` dependencies; at runtime those classes come from
-the installed Treasury and Business mods. The build also compiles against the locally built
-`../../treasury/build/libs/treasury-1.0.0-neoforge.jar` for `TaxCycleBusEvent` and LuckPerms API 5.4
-(pass `-Phibernia.economyDir=/path/to/hibernia-economy` if building outside the economy superproject).
 ## Installation and configuration
 
-Drop `build/libs/realty-1.0.0-neoforge.jar` into the server's `mods/` directory next to Treasury,
+Drop `realty-neoforge/build/libs/realty-1.0.0-neoforge.jar` into the server's `mods/` directory next to Treasury,
 WorldGuard, WorldEdit (and optionally Business and LuckPerms). `META-INF/neoforge.mods.toml`
 declares `treasury` as required and `business`, `worldguard`, `worldedit`, `luckperms` as optional
 soft dependencies.
@@ -65,15 +56,9 @@ otherwise breaks the activity feed's UNION against `utf8mb4_unicode_ci` tables).
 
 ## Web explorer (`realty-web`)
 
-The web explorer is ported into `realty-neoforge/realty-web` as a companion build, mirroring
-upstream Realty's separate `realty-web-dist` process:
-
-- `src/main/java` ? ported `realty-rest` API + `RealtyWebDistMain`, compiled against the backend
-  already in `realty-neoforge` (Java 21).
-- `explorer/` ? ported React/Vite front end (listings, region pages with 3D schematic preview,
-  map, auctions, activity, owners, players). `npm test` covers 31 files / 274 tests.
-- Build: `cd realty-neoforge/realty-web && ./gradlew.bat build` (or `./gradlew build`) produces
-  `build/libs/realty-web-dist-2.7.1-neoforge-all.jar`, a single jar serving `/v1` and the UI.
+The upstream `realty-web` modules compile against the same backend as the mod.
+The executable jar is in `realty-web/realty-web-dist/build/libs/`. Run
+`./gradlew :realty-web:realty-explorer:check` for the frontend tests.
 
 It uses this port's `QueryService` for live WorldGuard geometry and names. Set a non-empty
 `shared-secret` in `config/realty/query-service.yml` (then `/realty module reload query-service`
@@ -85,7 +70,7 @@ REALTY_DB_USERNAME=treasury REALTY_DB_PASSWORD=... \
 REALTY_REST_HOST=127.0.0.1 REALTY_REST_PORT=8080 \
 REALTY_REST_MODULE_URL=http://127.0.0.1:8123 \
 REALTY_REST_MODULE_SECRET=the-same-secret \
-java -jar realty-web-dist-2.7.1-neoforge-all.jar
+java -jar realty-web-dist-2.7.1-SNAPSHOT-all.jar
 ```
 
 `MariaDatabase` adds `connectionCollation=utf8mb4_unicode_ci` when absent, so the activity feed
@@ -95,8 +80,12 @@ the mod jar.
 
 ## Layout
 
-- `src/main/java/io/github/md5sha256/realty/{api,database,fees}` — copied from Realty 2.7.0
-  `realty-backend-api` and `realty-backend` (Java 21-compatible).
+`shared-sources.txt` lists the portable upstream Java files compiled in place. Review changes
+to these files for new Bukkit dependencies. When a platform adaptation becomes necessary,
+remove that entry and place its NeoForge implementation under this module. Shared configuration
+defaults are read directly from the original resource directories.
+
+- `:realty-backend-api` and `:realty-backend` supply domain classes, database logic and SQL migrations.
 - `src/main/java/io/github/md5sha256/realty/{settings,tax,party,localisation,event,schematic,access,command/util}`
   — ported platform-neutral Realty glue: config records and defaults, tax formula/policy/payers,
   party names/resolution/refusals, `messages.yml` (MiniMessage with `<prefix>`/`<time>` builtins),
@@ -222,7 +211,7 @@ the mod jar.
   extension, Vault fallback economy and Paper's `player-notifications` plugin are Paper-only.
   NeoForge uses its own LuckPerms-backed group membership (including offline members), native
   offline notification inbox, default hazard-aware teleport safety and NeoForge's `ServerChatEvent`
-  for firm chat. The web explorer is a separate companion jar (`realty-neoforge/realty-web`),
+  for firm chat. The web explorer is a separate companion jar (`realty-web/realty-web-dist`),
   matching upstream's separate process model, rather than being embedded in the mod jar.
 - **Schematics**: blocks are still read on the server thread (WorldGuard/WorldEdit require it),
   but in `schematic-capture-blocks-per-tick` slices rather than one blocking pass; encoding, shell
@@ -243,7 +232,7 @@ the mod jar.
   WorldGuard create failure details) are still passed as `<error>` text into localized templates
   rather than having dedicated `messages.yml` keys.
 
-## Verification done
+## Historical verification before the module consolidation
 
 - `.\gradlew.bat build` succeeds with JDK 21; shadow jar (~5.9 MB) contains relocated libraries
   (including Adventure/MiniMessage) and no platform-split `com.google.gson` classes.

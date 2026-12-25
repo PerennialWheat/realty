@@ -52,9 +52,9 @@ public sealed interface Party {
      */
     default @NotNull PartyKind partyKind() {
         return switch (this) {
-            case Personal _ -> PartyKind.PERSONAL;
+            case Personal personal -> PartyKind.PERSONAL;
             case Account account -> PartyKind.of(account.kind());
-            case Group _ -> PartyKind.GROUP;
+            case Group group -> PartyKind.GROUP;
         };
     }
 
@@ -82,7 +82,7 @@ public sealed interface Party {
      */
     static @NotNull OptionalInt accountIdOf(@NotNull Party party) {
         return switch (party) {
-            case Personal _ -> OptionalInt.empty();
+            case Personal personal -> OptionalInt.empty();
             case Account account -> OptionalInt.of(account.accountId());
             case Group group -> OptionalInt.of(group.accountId());
         };

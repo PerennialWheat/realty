@@ -25,3 +25,8 @@ publishing {
         }
     }
 }
+
+// Keep database coverage on by default, including CI.
+if (providers.gradleProperty("skipDockerTests").isPresent) {
+    tasks.test { useJUnitPlatform { excludeTags("docker") } }
+}

@@ -73,11 +73,21 @@ public class MariaDatabase implements Database {
      * {@code DATETIME} columns and compares them in SQL against {@code NOW()}. If the database
      * server's time zone differs from the JVM's, those two clocks disagree and every deadline
      * sweep (terminations, expiring bid/offer payments, lease expiry) fires early or never.
-     * {@code connectionTimeZone=LOCAL} plus {@code forceConnectionTimeZoneToSession=true} makes
-     * the driver set the session {@code time_zone} to the JVM default, so {@code NOW()} agrees
-     * with {@code LocalDateTime.now()}.
+     * The upstream Paper code used {@code connectionTimeZone=LOCAL} plus
+     * {@code forceConnectionTimeZoneToSession=true} to set the session {@code time_zone} to the
+     * JVM default, but that fails on MariaDB servers that have not loaded the named time zone
+     * tables ("Unknown or incorrect time zone: 'America/Los_Angeles'"). The NeoForge port only
+     * sets {@code connectionTimeZone=LOCAL}: timestamps are interpreted in the JVM zone while the
+     * session keeps the database server's SYSTEM zone, which matches the JVM zone on the test
+     * server and connects cleanly everywhere.
      *
      * <p>An explicit {@code connectionTimeZone} in the configured URL is left untouched.
+     *
+     * <p>The driver's default {@code connectionCollation} ({@code utf8mb4_general_ci}) differs from
+     * the Realty schema's {@code utf8mb4_unicode_ci} tables, so string literals and typed
+     * {@code CAST(NULL AS CHAR(...))} columns in the activity feed's UNION fail with "Illegal mix of
+     * collations". The NeoForge port therefore also defaults {@code connectionCollation} to
+     * {@code utf8mb4_unicode_ci}; an explicit value in the configured URL is left untouched.
      *
      * @param settings the database settings holding the configured URL
      * @return the JDBC URL to connect with
@@ -85,11 +95,26 @@ public class MariaDatabase implements Database {
     @NotNull
     private static String jdbcUrl(@NotNull DatabaseSettings settings) {
         String url = "jdbc:" + settings.url();
-        if (url.contains("connectionTimeZone=")) {
+        boolean hasTimeZone = url.contains("connectionTimeZone=");
+        boolean hasCollation = url.contains("connectionCollation=");
+        if (hasTimeZone && hasCollation) {
             return url;
         }
-        String separator = url.contains("?") ? "&" : "?";
-        return url + separator + "connectionTimeZone=LOCAL&forceConnectionTimeZoneToSession=true";
+        StringBuilder out = new StringBuilder(url);
+        char separator = url.contains("?") ? '&' : '?';
+        if (!hasTimeZone) {
+            // NeoForge port: forceConnectionTimeZoneToSession=true makes the driver issue
+            // SET time_zone='<JVM zone name>', which fails on MariaDB servers that have not loaded
+            // the named time zone tables ("Unknown or incorrect time zone"). connectionTimeZone=LOCAL
+            // alone keeps timestamps interpreted in the JVM zone without touching the session zone;
+            // the session then uses the database server's SYSTEM zone, which matches on the test server.
+            out.append(separator).append("connectionTimeZone=LOCAL");
+            separator = '&';
+        }
+        if (!hasCollation) {
+            out.append(separator).append("connectionCollation=utf8mb4_unicode_ci");
+        }
+        return out.toString();
     }
 
     @Override

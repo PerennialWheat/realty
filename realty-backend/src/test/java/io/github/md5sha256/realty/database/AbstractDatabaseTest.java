@@ -8,6 +8,7 @@ import io.github.md5sha256.realty.database.maria.MariaDatabase;
 import io.github.md5sha256.realty.database.maria.MariaSchemaMigrator;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.testcontainers.mariadb.MariaDBContainer;
 
 import java.io.IOException;
@@ -20,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.logging.Logger;
 
+@Tag("docker")
 abstract class AbstractDatabaseTest {
 
     private static final String ROOT_PASSWORD = "rootpass";

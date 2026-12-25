@@ -117,8 +117,7 @@ public final class MariaSchemaMigrator {
                 if (step.version() <= currentVersion) {
                     continue;
                 }
-                String resourcePath = baseResourceDir.resolve(step.resourcePath()).toString().replace('\\', '/');
-                String sql = loadResource(resourcePath);
+                String sql = loadResource(baseResourceDir, step.resourcePath());
                 try (Statement statement = connection.createStatement()) {
                     statement.execute(sql);
                     // Drain all results to surface errors from multi-statement batches.
@@ -142,10 +141,21 @@ public final class MariaSchemaMigrator {
         }
     }
 
-    private static @NotNull String loadResource(@NotNull String resourcePath) throws IOException {
-        try (InputStream is = MariaSchemaMigrator.class.getClassLoader().getResourceAsStream(resourcePath)) {
+    /**
+     * NeoForge port: reads the migration from {@code baseResourceDir} on the filesystem when it
+     * exists there (the mod extracts migrations to {@code config/realty/migrations}), and falls
+     * back to the classpath resource {@code sql/migrations/<name>} otherwise.
+     */
+    private static @NotNull String loadResource(@NotNull Path baseResourceDir, @NotNull String resourcePath)
+            throws IOException {
+        Path onDisk = baseResourceDir.resolve(resourcePath);
+        if (java.nio.file.Files.isRegularFile(onDisk)) {
+            return java.nio.file.Files.readString(onDisk, StandardCharsets.UTF_8);
+        }
+        String classpathPath = "sql/migrations/" + resourcePath;
+        try (InputStream is = MariaSchemaMigrator.class.getClassLoader().getResourceAsStream(classpathPath)) {
             if (is == null) {
-                throw new IOException("Migration resource not found: " + resourcePath);
+                throw new IOException("Migration resource not found: " + onDisk + " or classpath:" + classpathPath);
             }
             return new String(is.readAllBytes(), StandardCharsets.UTF_8);
         }

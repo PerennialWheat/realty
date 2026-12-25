@@ -5,7 +5,7 @@ import com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar
 plugins {
     `java-library`
     id("net.neoforged.moddev") version "2.0.147"
-    id("com.gradleup.shadow") version "9.6.1"
+    id("com.gradleup.shadow")
 }
 
 group = "io.github.md5sha256"
@@ -17,14 +17,7 @@ java {
     toolchain.languageVersion.set(JavaLanguageVersion.of(21))
 }
 
-// Realty normally lives inside the Hibernia economy superproject (../.. is the economy
-// root). A standalone checkout can pass -Phibernia.economyDir=/path/to/hibernia-economy.
-val economyDir: File = providers.gradleProperty("hibernia.economyDir")
-    .map { file(it) }
-    .getOrElse(file("../.."))
-
 repositories {
-    mavenLocal()
     mavenCentral()
     maven { url = uri("https://cursemaven.com") }
 }
@@ -33,12 +26,31 @@ neoForge {
     version = "21.1.268"
 }
 
+// Compile only reviewed portable sources. Report upstream moves at configuration time.
+val sharedSources = providers.fileContents(layout.projectDirectory.file("shared-sources.txt"))
+    .asText.get().lineSequence().filter { it.isNotBlank() }.toList()
+for (path in sharedSources) {
+    require(rootProject.file(path).isFile) { "Missing shared Realty source: $path" }
+}
+for (module in listOf("realty-paper", "realty-paper-api")) {
+    val prefix = "$module/src/main/java/"
+    val shared = objects.sourceDirectorySet("shared-$module", "Shared sources from $module")
+    shared.srcDir(rootProject.file(prefix))
+    shared.include(sharedSources.filter { it.startsWith(prefix) }.map { it.removePrefix(prefix) })
+    sourceSets.main.get().java.source(shared)
+}
+
+tasks.processResources {
+    from("../realty-paper/src/main/resources") {
+        include("fees.yml", "profiles.yml", "region-tags.yml", "settings.yml", "taxes.yml")
+    }
+    from("../realty-paper-adapters/query-service/src/main/resources/config.yml") {
+        rename("config.yml", "query-service.yml")
+    }
+}
+
 dependencies {
-    // Backend libraries. Bundled and relocated in the shadow jar so they cannot collide with
-    // Treasury's or WorldGuard's bundled copies on the NeoForge module layer.
-    implementation("org.mybatis:mybatis:3.6.0")
-    implementation("org.mariadb.jdbc:mariadb-java-client:3.5.6")
-    implementation("org.spongepowered:configurate-yaml:4.2.0")
+    implementation(project(":realty-backend"))
     implementation("org.jetbrains:annotations:26.0.2-1")
 
     // MiniMessage/Adventure text for messages.yml, sign lines and region profiles. Relocated in the
@@ -52,12 +64,10 @@ dependencies {
     compileOnly("curse.maven:worldguard-neoforge-1706897:8944941")
     compileOnly("curse.maven:worldedit-225608:5830452")
 
-    // Provided at runtime by the Treasury (required) and Business (optional) mods. The jars are
-    // snapshots of the monorepo's :treasury:treasury-api and :business:business-api outputs.
-    compileOnly(files("libs/treasury-api-3.0.0-SNAPSHOT.jar"))
-    compileOnly(files("libs/business-api-4.0.0-SNAPSHOT.jar"))
-    // NeoForge bus events posted by Treasury (TaxCycleBusEvent).
-    compileOnly(files(File(economyDir, "treasury/build/libs/treasury-1.0.0-neoforge.jar")))
+    // Source substitutions in the root settings keep the mod and API revisions together.
+    compileOnly("io.paradaux:treasury-api") { isTransitive = false }
+    compileOnly("io.paradaux:business-api") { isTransitive = false }
+    compileOnly("io.paradaux:treasury") { isTransitive = false }
     // Optional runtime soft-dependency: the LuckPerms NeoForge mod provides the API.
     compileOnly("net.luckperms:api:5.4")
 }

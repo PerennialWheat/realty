@@ -19,6 +19,11 @@ dependencies {
 }
 
 tasks.test {
+    // Jetty rejects Windows short-name aliases (for example PERENN~1) as static roots.
+    val temporary = layout.buildDirectory.dir("test-tmp").get().asFile
+    systemProperty("java.io.tmpdir", temporary.absolutePath)
+    doFirst { temporary.mkdirs() }
+
     // PterodactylEggTest reads pterodactyl-egg.json from the project directory
     // rather than the classpath, so Gradle would not otherwise see it as an input:
     // editing only the egg would leave the task UP-TO-DATE and report a stale pass

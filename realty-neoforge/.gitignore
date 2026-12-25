@@ -3,5 +3,7 @@ build/
 run/
 *.iml
 .idea/
-# Realty root ignores *.jar; the two compileOnly API snapshots are source inputs for this port.
-!libs/*.jar
+# Local outputs left by the former nested explorer build.
+/realty-web/explorer/node_modules/
+/realty-web/explorer/dist/
+/realty-web/explorer/tsconfig.tsbuildinfo
