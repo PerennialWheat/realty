@@ -11,8 +11,9 @@ database:
   password: CHANGE_ME
   # Optional full JDBC URL override, e.g. mariadb://127.0.0.1:3306/treasury
   # When empty, Realty builds mariadb://<host>:<port>/<database> and appends
-  # connectionTimeZone=LOCAL (without forcing the session time zone, so MariaDB servers
-  # without named time zone tables connect cleanly).
+  # connectionTimeZone=LOCAL. Sessions follow the JVM numeric UTC offset, including
+  # daylight saving changes. No MariaDB time zone tables are needed. An explicit
+  # non-LOCAL zone or forceConnectionTimeZoneToSession setting overrides this behavior.
   url: ""
 
 defaults:

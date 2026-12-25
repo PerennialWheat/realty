@@ -50,8 +50,8 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.Map;
-import java.util.WeakHashMap;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.logging.Logger;
 import javax.sql.DataSource;
 
@@ -84,8 +84,7 @@ public class MariaDatabase implements Database {
 
         SessionPool(DatabaseSettings settings) {
             super("org.mariadb.jdbc.Driver", jdbcUrl(settings), settings.username(), settings.password());
-            explicitZone = settings.url().contains("connectionTimeZone=")
-                    || settings.url().contains("forceConnectionTimeZoneToSession=");
+            explicitZone = overridesSessionZone(settings.url());
         }
 
         @Override
@@ -108,6 +107,18 @@ public class MariaDatabase implements Database {
                 throw failure;
             }
         }
+    }
+
+    static boolean overridesSessionZone(String url) {
+        int query = url.indexOf('?');
+        if (query < 0) return false;
+        for (String option : url.substring(query + 1).split("&")) {
+            String[] pair = option.split("=", 2);
+            if (pair.length != 2) continue;
+            if ("forceConnectionTimeZoneToSession".equalsIgnoreCase(pair[0])) return true;
+            if ("connectionTimeZone".equalsIgnoreCase(pair[0]) && !"LOCAL".equalsIgnoreCase(pair[1])) return true;
+        }
+        return false;
     }
 
     private static String jdbcUrl(@NotNull DatabaseSettings settings) {

@@ -49,7 +49,14 @@ tasks.processResources {
     }
 }
 
+tasks.test { useJUnitPlatform() }
+
 dependencies {
+    testImplementation(platform("org.junit:junit-bom:5.11.4"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+    // The server supplies Gson, but the standalone test runtime otherwise pulls an older copy.
+    testRuntimeOnly("com.google.code.gson:gson:2.10.1")
     implementation(project(":realty-backend"))
     implementation("org.jetbrains:annotations:26.0.2-1")
 

@@ -66,6 +66,10 @@ public final class OfflineNotificationStore {
 
     /** Re-reads the file from disk, replacing the in-memory queue. */
     public synchronized void reload() {
+        // A queued async save may still be waiting for this lock. Never replace
+        // newer messages with an older snapshot, even if the disk write fails.
+        flush();
+        if (dirty) return;
         pending.clear();
         dirty = false;
         if (Files.notExists(file)) {
@@ -225,7 +229,7 @@ public final class OfflineNotificationStore {
                 object.addProperty("queuedAt", entry.queuedAt());
                 array.add(object);
             }
-            if (!array.isEmpty()) {
+            if (array.size() > 0) {
                 pendingNode.add(playerEntry.getKey().toString(), array);
             }
         }
