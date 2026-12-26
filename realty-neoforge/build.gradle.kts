@@ -49,6 +49,12 @@ tasks.processResources {
     }
 }
 
+// Keep the platform-independent upstream cache tests alongside the shared implementation.
+val signCacheTests = objects.sourceDirectorySet("signCacheTests", "Paper sign cache tests")
+signCacheTests.srcDir("../realty-paper-api/src/test/java")
+signCacheTests.include("io/github/md5sha256/realty/api/SignCacheTest.java")
+sourceSets.test.get().java.source(signCacheTests)
+
 tasks.test {
     useJUnitPlatform()
     inputs.file("../realty-paper/src/main/resources/paper-plugin.yml")

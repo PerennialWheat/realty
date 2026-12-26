@@ -1,6 +1,7 @@
 realty-paper-api/src/main/java/io/github/md5sha256/realty/api/AccountNameService.java
 realty-paper-api/src/main/java/io/github/md5sha256/realty/api/ExecutorState.java
 realty-paper-api/src/main/java/io/github/md5sha256/realty/api/PlayerNameService.java
+realty-paper-api/src/main/java/io/github/md5sha256/realty/api/SignCache.java
 realty-paper-api/src/main/java/io/github/md5sha256/realty/api/SignProfile.java
 realty-paper/src/main/java/io/github/md5sha256/realty/access/AccessNames.java
 realty-paper/src/main/java/io/github/md5sha256/realty/access/AccessTarget.java

@@ -42,16 +42,10 @@ public final class ProfileApplicator {
             for (RealtyBackend.RegionWithState region : regions) {
                 UUID worldId = region.region().worldId();
                 String regionId = region.region().worldGuardRegionId();
-                Map<String, String> placeholders;
-                try {
-                    placeholders = backend.getRegionPlaceholders(regionId, worldId);
-                } catch (RuntimeException failure) {
-                    placeholders = Map.of();
-                }
-                Map<String, String> finalPlaceholders = placeholders;
                 realty.mainThread().execute(() -> {
-                    applyFlags(regionId, worldId, region.state(), finalPlaceholders, true);
-                    realty.signs().updateRegionSigns(regionId, worldId);
+                    if (realty.backend() != backend) return;
+                    applyFlags(regionId, worldId, region.state(), region.placeholders(), true);
+                    realty.signs().updateRegionSigns(region);
                 });
             }
         });
@@ -64,14 +58,12 @@ public final class ProfileApplicator {
             return;
         }
         realty.executors().dbExec().execute(() -> {
-            RegionState state = backend.getRegionState(regionId, worldId);
-            if (state == null) {
-                return;
-            }
-            Map<String, String> placeholders = backend.getRegionPlaceholders(regionId, worldId);
+            var region = backend.getRegionWithState(regionId, worldId);
+            if (region == null) return;
             realty.mainThread().execute(() -> {
-                applyFlags(regionId, worldId, state, placeholders, false);
-                realty.signs().updateRegionSigns(regionId, worldId);
+                if (realty.backend() != backend) return;
+                applyFlags(regionId, worldId, region.state(), region.placeholders(), false);
+                realty.signs().updateRegionSigns(region);
             });
         });
     }

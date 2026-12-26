@@ -2,11 +2,14 @@ package io.github.md5sha256.realty.neoforge;
 
 import io.github.md5sha256.realty.Realty;
 import io.github.md5sha256.realty.api.RealtyBackend;
-import io.github.md5sha256.realty.api.RegionState;
+import io.github.md5sha256.realty.api.SignCache;
+import io.github.md5sha256.realty.api.SignCache.SignCacheEntry;
+import io.github.md5sha256.realty.neoforge.RegionProfileService.ResolvedSignProfile;
 import io.github.md5sha256.realty.database.ChunkBounds;
 import io.github.md5sha256.realty.database.SqlSessionWrapper;
 import io.github.md5sha256.realty.database.entity.RealtySignEntity;
 import io.github.md5sha256.realty.database.entity.RealtySignRegionEntity;
+import io.github.md5sha256.realty.event.RealtyEvents;
 import net.kyori.adventure.text.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.entity.SignText;
@@ -15,7 +18,11 @@ import net.minecraft.world.level.block.entity.SignBlockEntity;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Map;
 import java.util.UUID;
 import java.util.logging.Level;
@@ -28,9 +35,21 @@ import java.util.logging.Level;
 public final class SignService {
 
     private final Realty realty;
+    private final ChunkSignBatcher chunks;
+    private SignCache cache = new SignCache();
 
     public SignService(@NotNull Realty realty) {
         this.realty = realty;
+        this.chunks = new ChunkSignBatcher(realty.mainThread()::executeLater, this::readChunks);
+        realty.events().on(RealtyEvents.RegionDeleted.class, event -> {
+            var ref = event.region();
+            if (ref != null) realty.mainThread().execute(() -> delete(ref.id(), ref.worldId()));
+        });
+        realty.events().on(RealtyEvents.ScheduledSubregionDeleted.class, event -> {
+            if (event.worldId() != null) {
+                realty.mainThread().execute(() -> delete(event.regionId(), event.worldId()));
+            }
+        });
     }
 
     /** Inserts a sign row for a registered region and applies its profile text. Main thread. */
@@ -42,15 +61,17 @@ public final class SignService {
         }
         UUID signWorldId = RegionOps.worldId(signLevel);
         try (SqlSessionWrapper session = realty.database().openSession(true)) {
-            if (session.realtyRegionMapper().selectByWorldGuardRegion(regionId, regionWorldId) == null) {
+            var region = session.realtyRegionMapper().selectByWorldGuardRegion(regionId, regionWorldId);
+            if (region == null) {
                 return false;
             }
             session.realtySignMapper().insert(signWorldId, x, y, z, regionId, regionWorldId);
+            cache.put(signWorldId, x, y, z, region.realtyRegionId(), regionId, regionWorldId);
         } catch (RuntimeException failure) {
             realty.logger().log(Level.WARNING, "Could not register Realty sign at " + x + "," + y + "," + z, failure);
             return false;
         }
-        refreshSign(signLevel, x, y, z, regionId, regionWorldId);
+        chunks.load(signWorldId, x >> 4, z >> 4);
         return true;
     }
 
@@ -59,6 +80,7 @@ public final class SignService {
             int deleted = session.realtySignMapper().deleteByPosition(signWorldId, x, y, z);
             if (deleted > 0) {
                 realty.mainThread().execute(() -> {
+                    removed(signWorldId, x, y, z);
                     ServerLevel level = levelFor(signWorldId);
                     if (level != null && level.isLoaded(new BlockPos(x, y, z))) {
                         clearSign(level, new BlockPos(x, y, z));
@@ -91,77 +113,69 @@ public final class SignService {
         }
     }
 
-    public record SignLink(@NotNull String regionId, @NotNull UUID regionWorldId) {
-    }
-
-    /** The WorldGuard region id and region world id linked to a sign position, or null when not a sign. */
-    public @Nullable SignLink signRegionAt(@NotNull UUID worldId, int x, int y, int z) {
+    /** Synchronous cancellation uses the loaded-chunk index. Only a cold or failed load needs SQL. */
+    @Nullable SignCacheEntry signRegionAt(UUID worldId, int x, int y, int z) {
+        var hit = cache.get(worldId, x, y, z);
+        if (hit != null || chunks.ready(worldId, x >> 4, z >> 4)) return hit;
+        chunks.load(worldId, x >> 4, z >> 4);
         try (SqlSessionWrapper session = realty.database().openSession(true)) {
-            RealtySignEntity sign = session.realtySignMapper().selectByPosition(worldId, x, y, z);
-            if (sign == null) {
-                return null;
-            }
+            var sign = session.realtySignMapper().selectByPosition(worldId, x, y, z);
+            if (sign == null) return null;
             var region = session.realtyRegionMapper().selectById(sign.realtyRegionId());
-            return region == null ? null : new SignLink(region.worldGuardRegionId(), region.worldId());
+            if (region == null) return null;
+            cache.put(worldId, x, y, z, sign.realtyRegionId(), region.worldGuardRegionId(), region.worldId());
+            return cache.get(worldId, x, y, z);
         } catch (RuntimeException failure) {
+            realty.logger().log(Level.WARNING, "Could not look up Realty sign", failure);
             return null;
         }
     }
 
-    /** Refreshes every loaded sign of a region after its state, flags or placeholders changed. */
-    public void updateRegionSigns(@NotNull String regionId, @NotNull UUID regionWorldId) {
-        RealtyBackend backend = realty.backend();
-        if (backend == null) {
-            return;
-        }
-        realty.executors().dbExec().execute(() -> {
-            List<RealtySignEntity> signs = listSigns(regionId, regionWorldId);
-            if (signs.isEmpty()) {
-                return;
-            }
-            RegionState state = backend.getRegionState(regionId, regionWorldId);
-            if (state == null) {
-                return;
-            }
-            Map<String, String> placeholders = backend.getRegionPlaceholders(regionId, regionWorldId);
-            realty.mainThread().execute(() -> {
-                for (RealtySignEntity sign : signs) {
-                    ServerLevel level = levelFor(sign.worldId());
-                    if (level != null) {
-                        applySign(level, sign.blockX(), sign.blockY(), sign.blockZ(), regionId, state, placeholders);
-                    }
-                }
-            });
-        });
+    boolean matches(UUID world, BlockPos pos, SignCacheEntry sign) {
+        return sign.equals(cache.get(world, pos.getX(), pos.getY(), pos.getZ()));
     }
 
-    /** Applies profile text to one sign, if its chunk is loaded. Must run on the main thread. */
-    public void refreshSign(@NotNull ServerLevel signLevel, int x, int y, int z, @NotNull String regionId,
-                            @NotNull UUID regionWorldId) {
-        RealtyBackend backend = realty.backend();
-        if (backend == null) {
-            return;
-        }
-        RegionState state = backend.getRegionState(regionId, regionWorldId);
-        if (state == null) {
-            return;
-        }
-        Map<String, String> placeholders = backend.getRegionPlaceholders(regionId, regionWorldId);
-        applySign(signLevel, x, y, z, regionId, state, placeholders);
+    void rename(String oldId, String newId, UUID world) {
+        cache.renameRegion(oldId, newId, world);
+        chunks.retryPending();
     }
 
-    /** Applies the resolved sign profile to the sign block, if loaded and still a sign. Main thread. */
-    public void applySign(@NotNull ServerLevel level, int x, int y, int z, @NotNull String regionId,
-                          @NotNull RegionState state, @NotNull Map<String, String> placeholders) {
-        BlockPos pos = new BlockPos(x, y, z);
-        if (!level.isLoaded(pos)) {
-            return;
+    private void delete(String id, UUID world) {
+        cache.removeRegion(id, world);
+        chunks.retryPending();
+    }
+
+    void removed(UUID world, int x, int y, int z) {
+        cache.remove(world, x, y, z);
+        var level = levelFor(world);
+        if (level != null && level.hasChunk(x >> 4, z >> 4)) chunks.load(world, x >> 4, z >> 4);
+    }
+
+    void unload(UUID world, int x, int z) {
+        chunks.invalidate(world, x, z);
+        cache.evictChunk(world, x, z);
+    }
+
+    /** Discard in-flight reads when region identities or the database change. */
+    public void reset() {
+        chunks.reload();
+        cache = new SignCache();
+    }
+
+    void updateRegionSigns(RealtyBackend.RegionWithState region) {
+        var id = region.region().worldGuardRegionId();
+        var positions = cache.getSignsByRegion(id, region.region().worldId());
+        if (positions.isEmpty()) return;
+        var profile = realty.regionProfiles().resolveSignProfile(id, region.state(), region.placeholders());
+        if (profile == null) return;
+        for (var pos : positions) {
+            var level = levelFor(pos.worldId());
+            if (level != null) applySign(level, new BlockPos(pos.x(), pos.y(), pos.z()), profile);
         }
-        RegionProfileService.ResolvedSignProfile profile = realty.regionProfiles()
-                .resolveSignProfile(regionId, state, placeholders);
-        if (profile == null) {
-            return;
-        }
+    }
+
+    private void applySign(ServerLevel level, BlockPos pos, ResolvedSignProfile profile) {
+        if (!level.isLoaded(pos)) return;
         if (!(level.getBlockEntity(pos) instanceof SignBlockEntity sign)) {
             return;
         }
@@ -201,37 +215,71 @@ public final class SignService {
         }
     }
 
-    /** Called when a chunk loads: reads its Realty signs and applies their profiles. Main thread entry. */
-    public void chunkLoaded(@NotNull ServerLevel level, int chunkX, int chunkZ) {
-        RealtyBackend backend = realty.backend();
-        if (backend == null) {
+    void chunkLoaded(ServerLevel level, int x, int z) {
+        chunks.load(RegionOps.worldId(level), x, z);
+    }
+
+    private void readChunks(UUID world, List<ChunkSignBatcher.Ticket> tickets) {
+        var backend = realty.backend();
+        var database = realty.database();
+        if (backend == null || database == null) {
+            chunks.failed(world, tickets);
             return;
         }
-        UUID worldId = RegionOps.worldId(level);
         realty.executors().dbExec().execute(() -> {
-            List<RealtySignRegionEntity> signs;
-            try (SqlSessionWrapper session = realty.database().openSession(true)) {
-                signs = session.realtySignMapper().selectByChunks(worldId,
-                        List.of(ChunkBounds.ofChunk(chunkX, chunkZ)));
-            } catch (RuntimeException failure) {
-                return;
-            }
-            if (signs.isEmpty()) {
-                return;
-            }
-            realty.mainThread().execute(() -> {
-                for (RealtySignRegionEntity sign : signs) {
-                    RegionState state = backend.getRegionState(sign.worldGuardRegionId(), sign.regionWorldId());
-                    if (state == null) {
-                        continue;
-                    }
-                    Map<String, String> placeholders = backend.getRegionPlaceholders(sign.worldGuardRegionId(),
-                            sign.regionWorldId());
-                    applySign(level, sign.blockX(), sign.blockY(), sign.blockZ(),
-                            sign.worldGuardRegionId(), state, placeholders);
+            try {
+                var signs = new ArrayList<RealtySignRegionEntity>();
+                try (var session = database.openSession(true)) {
+                    ChunkSignBatcher.forEachQuery(tickets,
+                            bounds -> signs.addAll(session.realtySignMapper().selectByChunks(world, bounds)));
                 }
-            });
+                var profiles = new HashMap<Integer, Optional<ResolvedSignProfile>>();
+                for (var sign : signs) {
+                    profiles.computeIfAbsent(sign.realtyRegionId(), ignored -> {
+                        var state = backend.getRegionWithState(sign.worldGuardRegionId(), sign.regionWorldId());
+                        if (state == null || state.region().realtyRegionId() != sign.realtyRegionId()) {
+                            return Optional.empty();
+                        }
+                        return Optional.ofNullable(realty.regionProfiles().resolveSignProfile(
+                                sign.worldGuardRegionId(), state.state(), state.placeholders()));
+                    });
+                }
+                realty.mainThread().execute(() -> {
+                    if (database != realty.database() || backend != realty.backend()) {
+                        chunks.failed(world, tickets);
+                        return;
+                    }
+                    applyLoaded(world, tickets, signs, profiles);
+                });
+            } catch (RuntimeException failure) {
+                realty.mainThread().execute(() -> chunks.failed(world, tickets));
+                realty.logger().log(Level.WARNING, "Could not load Realty signs", failure);
+            }
         });
+    }
+
+    private void applyLoaded(UUID world, List<ChunkSignBatcher.Ticket> tickets,
+                             List<RealtySignRegionEntity> signs, Map<Integer, Optional<ResolvedSignProfile>> profiles) {
+        var level = levelFor(world);
+        if (level == null) {
+            chunks.failed(world, tickets);
+            return;
+        }
+        var accepted = new HashSet<ChunkBounds>();
+        for (var ticket : tickets) {
+            if (!chunks.finish(world, ticket)) continue;
+            var bounds = ticket.bounds();
+            cache.evictChunk(world, bounds.minX() >> 4, bounds.minZ() >> 4);
+            if (!signs.isEmpty()) accepted.add(bounds);
+        }
+        for (var sign : signs) {
+            int x = sign.blockX(), y = sign.blockY(), z = sign.blockZ();
+            if (!accepted.contains(ChunkBounds.ofChunk(x >> 4, z >> 4))) continue;
+            var pos = new BlockPos(x, y, z);
+            if (!level.isLoaded(pos) || !(level.getBlockEntity(pos) instanceof SignBlockEntity)) continue;
+            cache.put(world, x, y, z, sign.realtyRegionId(), sign.worldGuardRegionId(), sign.regionWorldId());
+            profiles.get(sign.realtyRegionId()).ifPresent(profile -> applySign(level, pos, profile));
+        }
     }
 
     private @Nullable ServerLevel levelFor(@NotNull UUID worldId) {

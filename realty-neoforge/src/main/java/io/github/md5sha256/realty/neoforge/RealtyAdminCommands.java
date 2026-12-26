@@ -1661,6 +1661,7 @@ final class RealtyAdminCommands {
                 realty.mainThread().execute(() -> {
                     switch (result) {
                         case RealtyBackend.RenameRegionResult.Success success -> {
+                            realty.signs().rename(ref.id(), newName, ref.worldId());
                             WorldGuardBridge.RenameResult wg = WorldGuardBridge.rename(ref.level(), ref.id(), newName);
                             if (!wg.ok()) {
                                 sup.fail(source, MessageKeys.RENAME_WORLDGUARD_SAVE_ERROR,

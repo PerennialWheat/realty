@@ -249,6 +249,7 @@ public class Realty {
         this.database = maria;
         this.backend = newBackend;
         this.activeDatabase = wanted;
+        this.mainThread.execute(signs::reset);
         this.economy = new EconomyService(newBackend, config.holdingEnabled(), events, logger);
         this.actors = new ActorContexts(this::treasury, () -> this.config.settings(), newBackend);
         this.ready = true;
@@ -457,7 +458,10 @@ public class Realty {
                 config.reload();
             }
             if (regionProfiles != null) {
-                regionProfiles.configure(config.regionProfileSettings());
+                // Readers resolving signs on DB workers must see a complete profile set.
+                var replacement = new RegionProfileService(logger);
+                replacement.configure(config.regionProfileSettings());
+                regionProfiles = replacement;
             }
             boolean startedBackend = false;
             if (backend == null) {
