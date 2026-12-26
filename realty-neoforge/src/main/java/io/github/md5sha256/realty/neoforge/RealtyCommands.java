@@ -88,20 +88,8 @@ public final class RealtyCommands {
     // Suggestions
     // ---------------------------------------------------------------------------------------------
 
-    private static final SuggestionProvider<CommandSourceStack> REGION_SUGGESTIONS = (ctx, builder) -> {
-        List<String> ids = new ArrayList<>();
-        RealtyBackend backend = Realty.backend();
-        if (backend != null) {
-            try {
-                for (RealtyBackend.RegionWithState region : backend.getAllRegionsWithState()) {
-                    ids.add(region.region().worldGuardRegionId());
-                }
-            } catch (RuntimeException ignored) {
-                // suggestions are best-effort
-            }
-        }
-        return SharedSuggestionProvider.suggest(ids, builder);
-    };
+    private final SharedRead<List<String>> regionNames = new SharedRead<>();
+    private final SharedRead<List<RealtyBackend.RegionWithState>> searchRegions = new SharedRead<>();
 
     private static final SuggestionProvider<CommandSourceStack> PLAYER_SUGGESTIONS = (ctx, builder) ->
             SharedSuggestionProvider.suggest(Arrays.asList(ctx.getSource().getServer().getPlayerNames()), builder);
@@ -200,9 +188,19 @@ public final class RealtyCommands {
         return root;
     }
 
-    private static com.mojang.brigadier.builder.RequiredArgumentBuilder<CommandSourceStack, String> regionArg() {
+    private com.mojang.brigadier.builder.RequiredArgumentBuilder<CommandSourceStack, String> regionArg() {
         return Commands.argument("region", com.mojang.brigadier.arguments.StringArgumentType.word())
-                .suggests(REGION_SUGGESTIONS);
+                .suggests((ctx, builder) -> {
+                    var db = realty.database();
+                    if (db == null) return builder.buildFuture();
+                    return regionNames.get(db, System.nanoTime(), realty.executors().dbExec(), () -> {
+                        try (var session = db.openSession()) {
+                            return session.realtyRegionMapper().selectAll().stream()
+                                    .map(RealtyRegionEntity::worldGuardRegionId).distinct().toList();
+                        }
+                    }).exceptionally(ignored -> List.of()).thenCompose(ids -> db == realty.database()
+                            ? SharedSuggestionProvider.suggest(ids, builder) : builder.buildFuture());
+                });
     }
 
     private static com.mojang.brigadier.builder.RequiredArgumentBuilder<CommandSourceStack, String> idArg() {
@@ -794,8 +792,9 @@ public final class RealtyCommands {
         RegionState state;
         String price = "";
         try {
-            state = backend.getRegionState(region.worldGuardRegionId(), region.worldId());
-            String placeholderPrice = backend.getRegionPlaceholders(region.worldGuardRegionId(), region.worldId()).get("price");
+            var snapshot = backend.getRegionWithState(region.worldGuardRegionId(), region.worldId());
+            state = snapshot == null ? null : snapshot.state();
+            String placeholderPrice = snapshot == null ? null : snapshot.placeholders().get("price");
             if (placeholderPrice != null && !placeholderPrice.isBlank()) {
                 price = " price=" + placeholderPrice;
             }
@@ -828,29 +827,29 @@ public final class RealtyCommands {
             sup.fail(source, MessageKeys.SEARCH_QUERY_EMPTY);
             return 0;
         }
-        int shown = 0;
-        for (RealtyBackend.RegionWithState region : backend.getAllRegionsWithState()) {
-            String id = region.region().worldGuardRegionId();
-            String price = region.placeholders().getOrDefault("price", "");
-            boolean matches = id.toLowerCase(Locale.ROOT).contains(needle)
-                    || region.placeholders().values().stream().anyMatch(value -> value.toLowerCase(Locale.ROOT).contains(needle));
-            if (!matches) {
-                continue;
+        var worker = realty.executors().dbExec();
+        searchRegions.get(backend, System.nanoTime(), worker, backend::getAllRegionsWithState)
+                .thenApplyAsync(regions -> regions.stream()
+                .filter(region -> region.region().worldGuardRegionId().toLowerCase(Locale.ROOT).contains(needle)
+                        || region.placeholders().values().stream()
+                                .anyMatch(value -> value.toLowerCase(Locale.ROOT).contains(needle)))
+                .limit(21).toList(), worker).whenCompleteAsync((results, failure) -> {
+            if (failure != null) {
+                sup.failError(source, MessageKeys.COMMON_ERROR, failure);
+                return;
             }
-            sup.info(source, MessageKeys.SEARCH_QUERY_ENTRY,
-                    Placeholder.unparsed("region", id),
-                    Placeholder.unparsed("state", RealtyCommandSupport.stateName(region.state())),
-                    Placeholder.unparsed("price", price.isBlank() ? "" : "price=" + price),
-                    Placeholder.unparsed("world", String.valueOf(region.region().worldId())));
-            shown++;
-            if (shown >= 20) {
-                sup.info(source, MessageKeys.SEARCH_QUERY_MORE);
-                break;
+            if (backend != realty.backend()) return;
+            if (results.isEmpty()) sup.info(source, MessageKeys.SEARCH_NO_RESULTS);
+            for (var region : results.subList(0, Math.min(20, results.size()))) {
+                String price = region.placeholders().getOrDefault("price", "");
+                sup.info(source, MessageKeys.SEARCH_QUERY_ENTRY,
+                        Placeholder.unparsed("region", region.region().worldGuardRegionId()),
+                        Placeholder.unparsed("state", RealtyCommandSupport.stateName(region.state())),
+                        Placeholder.unparsed("price", price.isBlank() ? "" : "price=" + price),
+                        Placeholder.unparsed("world", String.valueOf(region.region().worldId())));
             }
-        }
-        if (shown == 0) {
-            sup.info(source, MessageKeys.SEARCH_NO_RESULTS);
-        }
+            if (results.size() > 20) sup.info(source, MessageKeys.SEARCH_QUERY_MORE);
+        }, realty.mainThread());
         return 1;
     }
 

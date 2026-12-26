@@ -61,10 +61,12 @@ final class RealtyWorldCommands {
 
     private final Realty realty;
     private final RealtyCommandSupport sup;
+    private final OrderedDbWork<String> tagWrites;
 
     RealtyWorldCommands(@NotNull Realty realty, @NotNull RealtyCommandSupport sup) {
         this.realty = realty;
         this.sup = sup;
+        this.tagWrites = new OrderedDbWork<>(realty.executors().dbExec(), realty.mainThread());
     }
 
     void attach(LiteralArgumentBuilder<CommandSourceStack> root) {
@@ -116,6 +118,23 @@ final class RealtyWorldCommands {
         return sup.resolveRegion(source, regionArg == null || regionArg.isBlank() ? null : regionArg, false);
     }
 
+    // Global cleanup must stay ordered relative to add, remove and clear.
+    private <T> void updateTags(CommandSourceStack source, String error,
+                                java.util.function.Function<SqlSessionWrapper, T> update,
+                                java.util.function.Consumer<T> reply) {
+        var database = realty.database();
+        tagWrites.submit("tags", () -> {
+            if (database == null || database != realty.database()) throw new IllegalStateException("Database changed");
+            try (var session = database.openSession(true)) {
+                return update.apply(session);
+            }
+        }, (result, failure) -> {
+            if (failure != null) sup.failError(source, error, failure);
+            else if (database != realty.database()) sup.fail(source, MessageKeys.COMMON_BACKEND_UNAVAILABLE);
+            else reply.accept(result);
+        });
+    }
+
     private int tagAdd(CommandContext<CommandSourceStack> ctx, String tagId, String rawArgs) {
         CommandSourceStack source = ctx.getSource();
         if (!Permissions.require(source, "realty.command.tag.add", "tag regions")) {
@@ -135,28 +154,23 @@ final class RealtyWorldCommands {
             sup.fail(source, MessageKeys.COMMON_NO_PERMISSION);
             return 0;
         }
-        try (SqlSessionWrapper session = realty.database().openSession(true)) {
+        updateTags(source, MessageKeys.TAG_ERROR, session -> {
             if (session.realtyRegionMapper().selectByWorldGuardRegion(ref.id(), ref.worldId()) == null) {
-                sup.fail(source, MessageKeys.TAG_ADD_NOT_REGISTERED, Placeholder.unparsed("region", ref.id()));
-                return 0;
+                return MessageKeys.TAG_ADD_NOT_REGISTERED;
             }
             if (session.regionTagMapper().exists(tagId, ref.id(), ref.worldId())) {
-                sup.fail(source, MessageKeys.TAG_ADD_ALREADY_TAGGED,
-                        Placeholder.unparsed("tag", tagId), Placeholder.unparsed("region", ref.id()));
-                return 0;
+                return MessageKeys.TAG_ADD_ALREADY_TAGGED;
             }
-            int inserted = session.regionTagMapper().insert(tagId, ref.id(), ref.worldId());
-            if (inserted > 0) {
-                sup.info(source, MessageKeys.TAG_ADD_SUCCESS,
-                        Placeholder.unparsed("tag", tagId), Placeholder.unparsed("region", ref.id()));
+            return session.regionTagMapper().insert(tagId, ref.id(), ref.worldId()) > 0
+                    ? MessageKeys.TAG_ADD_SUCCESS : MessageKeys.TAG_ADD_FAILED;
+        }, key -> {
+            if (MessageKeys.TAG_ADD_SUCCESS.equals(key)) {
+                sup.info(source, key, Placeholder.unparsed("tag", tagId), Placeholder.unparsed("region", ref.id()));
                 realty.profiles().redrawRegion(ref.id(), ref.worldId());
             } else {
-                sup.fail(source, MessageKeys.TAG_ADD_FAILED,
-                        Placeholder.unparsed("tag", tagId), Placeholder.unparsed("region", ref.id()));
+                sup.fail(source, key, Placeholder.unparsed("tag", tagId), Placeholder.unparsed("region", ref.id()));
             }
-        } catch (RuntimeException failure) {
-            sup.failError(source, MessageKeys.TAG_ERROR, failure);
-        }
+        });
         return 1;
     }
 
@@ -179,8 +193,8 @@ final class RealtyWorldCommands {
             sup.fail(source, MessageKeys.COMMON_NO_PERMISSION);
             return 0;
         }
-        try (SqlSessionWrapper session = realty.database().openSession(true)) {
-            int deleted = session.regionTagMapper().deleteByTagAndRegion(tagId, ref.id(), ref.worldId());
+        updateTags(source, MessageKeys.TAG_ERROR,
+                session -> session.regionTagMapper().deleteByTagAndRegion(tagId, ref.id(), ref.worldId()), deleted -> {
             if (deleted > 0) {
                 sup.info(source, MessageKeys.TAG_REMOVE_SUCCESS,
                         Placeholder.unparsed("tag", tagId), Placeholder.unparsed("region", ref.id()));
@@ -189,9 +203,7 @@ final class RealtyWorldCommands {
                 sup.fail(source, MessageKeys.TAG_REMOVE_NOT_FOUND,
                         Placeholder.unparsed("tag", tagId), Placeholder.unparsed("region", ref.id()));
             }
-        } catch (RuntimeException failure) {
-            sup.failError(source, MessageKeys.TAG_ERROR, failure);
-        }
+        });
         return 1;
     }
 
@@ -205,18 +217,17 @@ final class RealtyWorldCommands {
         if (ref == null) {
             return 0;
         }
-        try (SqlSessionWrapper session = realty.database().openSession(true)) {
-            int deleted = session.regionTagMapper().deleteByRegionId(ref.id(), ref.worldId());
+        updateTags(source, MessageKeys.TAG_ERROR,
+                session -> session.regionTagMapper().deleteByRegionId(ref.id(), ref.worldId()), deleted -> {
             if (deleted > 0) {
                 sup.info(source, MessageKeys.TAG_CLEAR_SUCCESS,
                         Placeholder.unparsed("count", String.valueOf(deleted)),
                         Placeholder.unparsed("region", ref.id()));
+                realty.profiles().redrawRegion(ref.id(), ref.worldId());
             } else {
                 sup.fail(source, MessageKeys.TAG_CLEAR_NONE, Placeholder.unparsed("region", ref.id()));
             }
-        } catch (RuntimeException failure) {
-            sup.failError(source, MessageKeys.TAG_ERROR, failure);
-        }
+        });
         return 1;
     }
 
@@ -246,19 +257,17 @@ final class RealtyWorldCommands {
         if (!Permissions.require(source, "realty.command.cleanup.tags", "clean up tags")) {
             return 0;
         }
-        Set<String> configTagIds = realty.config().realtyTags().tagIds();
-        try (SqlSessionWrapper session = realty.database().openSession(true)) {
-            int deleted = configTagIds.isEmpty()
-                    ? session.regionTagMapper().deleteAll()
-                    : session.regionTagMapper().deleteByTagIdNotIn(configTagIds);
+        Set<String> configTagIds = Set.copyOf(realty.config().realtyTags().tagIds());
+        updateTags(source, MessageKeys.CLEANUP_TAGS_ERROR,
+                session -> configTagIds.isEmpty()
+                        ? session.regionTagMapper().deleteAll()
+                        : session.regionTagMapper().deleteByTagIdNotIn(configTagIds), deleted -> {
             if (deleted == 0) {
                 sup.info(source, MessageKeys.CLEANUP_TAGS_NONE);
             } else {
                 sup.info(source, MessageKeys.CLEANUP_TAGS_SUCCESS, Placeholder.unparsed("count", String.valueOf(deleted)));
             }
-        } catch (RuntimeException failure) {
-            sup.failError(source, MessageKeys.CLEANUP_TAGS_ERROR, failure);
-        }
+        });
         return 1;
     }
 
@@ -305,26 +314,18 @@ final class RealtyWorldCommands {
             return 0;
         }
         boolean bypass = Permissions.has(source, "realty.command.sign.place.bypass");
-        if (!bypass) {
-            LeaseholdContractEntity lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
-            ActorContext actor = realty.actors().forRegion(player.getUUID(), false, ref);
-            if (lease == null || !actor.mayManage(lease.landlord())) {
-                sup.fail(source, MessageKeys.SIGN_PLACE_NOT_LANDLORD, Placeholder.unparsed("region", ref.id()));
-                return 0;
+        realty.signs().place(player.serverLevel(), target, ref, player.getUUID(), bypass, result -> {
+            if (player.isRemoved()) return;
+            var region = Placeholder.unparsed("region", ref.id());
+            switch (result) {
+                case PLACED -> sup.info(source, MessageKeys.SIGN_PLACE_SUCCESS, region);
+                case ALREADY_REGISTERED -> sup.fail(source, MessageKeys.SIGN_PLACE_ALREADY_REGISTERED, region);
+                case UNKNOWN_REGION -> sup.fail(source, MessageKeys.SIGN_PLACE_NOT_REGISTERED, region);
+                case DENIED -> sup.fail(source, MessageKeys.SIGN_PLACE_NOT_LANDLORD, region);
+                default -> sup.fail(source, MessageKeys.SIGN_PLACE_ERROR,
+                        Placeholder.unparsed("error", "Sign registration failed."));
             }
-        }
-        UUID signWorldId = RegionOps.worldId(player.serverLevel());
-        if (realty.signs().signAt(signWorldId, target.getX(), target.getY(), target.getZ()) != null) {
-            sup.fail(source, MessageKeys.SIGN_PLACE_ALREADY_REGISTERED, Placeholder.unparsed("region", ref.id()));
-            return 0;
-        }
-        boolean placed = realty.signs().placeSign(ref.id(), ref.worldId(), player.serverLevel(),
-                target.getX(), target.getY(), target.getZ());
-        if (placed) {
-            sup.info(source, MessageKeys.SIGN_PLACE_SUCCESS, Placeholder.unparsed("region", ref.id()));
-        } else {
-            sup.fail(source, MessageKeys.SIGN_PLACE_NOT_REGISTERED, Placeholder.unparsed("region", ref.id()));
-        }
+        });
         return 1;
     }
 
@@ -342,16 +343,15 @@ final class RealtyWorldCommands {
             sup.fail(source, MessageKeys.SIGN_REMOVE_NOT_A_SIGN);
             return 0;
         }
-        UUID signWorldId = RegionOps.worldId(player.serverLevel());
-        if (realty.signs().signAt(signWorldId, target.getX(), target.getY(), target.getZ()) == null) {
-            sup.fail(source, MessageKeys.SIGN_REMOVE_NOT_REGISTERED);
-            return 0;
-        }
-        if (realty.signs().removeSign(signWorldId, target.getX(), target.getY(), target.getZ())) {
-            sup.info(source, MessageKeys.SIGN_REMOVE_SUCCESS);
-        } else {
-            sup.fail(source, MessageKeys.SIGN_REMOVE_ERROR, Placeholder.unparsed("error", "Sign row was not removed."));
-        }
+        realty.signs().remove(player.serverLevel(), target, true, result -> {
+            if (player.isRemoved()) return;
+            switch (result) {
+                case REMOVED -> sup.info(source, MessageKeys.SIGN_REMOVE_SUCCESS);
+                case MISSING -> sup.fail(source, MessageKeys.SIGN_REMOVE_NOT_REGISTERED);
+                default -> sup.fail(source, MessageKeys.SIGN_REMOVE_ERROR,
+                        Placeholder.unparsed("error", "Sign row was not removed."));
+            }
+        });
         return 1;
     }
 
@@ -368,22 +368,25 @@ final class RealtyWorldCommands {
         if (ref == null) {
             return 0;
         }
-        List<RealtySignEntity> signs = realty.signs().listSigns(ref.id(), ref.worldId());
-        if (signs.isEmpty()) {
-            sup.fail(source, MessageKeys.SIGN_LIST_NO_SIGNS, Placeholder.unparsed("region", ref.id()));
-            return 0;
-        }
-        sup.info(source, MessageKeys.SIGN_LIST_HEADER, Placeholder.unparsed("region", ref.id()));
-        for (RealtySignEntity sign : signs) {
-            ServerLevel level = realty.currentServer() == null ? null
-                    : RegionOps.levelForWorldId(realty.currentServer(), sign.worldId());
-            String worldName = level != null ? level.dimension().location().toString() : sign.worldId().toString();
-            sup.info(source, MessageKeys.SIGN_LIST_ENTRY,
-                    Placeholder.unparsed("world", worldName),
-                    Placeholder.unparsed("x", String.valueOf(sign.blockX())),
-                    Placeholder.unparsed("y", String.valueOf(sign.blockY())),
-                    Placeholder.unparsed("z", String.valueOf(sign.blockZ())));
-        }
+        var database = realty.database();
+        sup.async(source, () -> realty.signs().listSigns(ref.id(), ref.worldId()), signs -> {
+            if (database != realty.database() || player.isRemoved()) return;
+            if (signs.isEmpty()) {
+                sup.fail(source, MessageKeys.SIGN_LIST_NO_SIGNS, Placeholder.unparsed("region", ref.id()));
+                return;
+            }
+            sup.info(source, MessageKeys.SIGN_LIST_HEADER, Placeholder.unparsed("region", ref.id()));
+            for (RealtySignEntity sign : signs) {
+                ServerLevel level = realty.currentServer() == null ? null
+                        : RegionOps.levelForWorldId(realty.currentServer(), sign.worldId());
+                String worldName = level != null ? level.dimension().location().toString() : sign.worldId().toString();
+                sup.info(source, MessageKeys.SIGN_LIST_ENTRY,
+                        Placeholder.unparsed("world", worldName),
+                        Placeholder.unparsed("x", String.valueOf(sign.blockX())),
+                        Placeholder.unparsed("y", String.valueOf(sign.blockY())),
+                        Placeholder.unparsed("z", String.valueOf(sign.blockZ())));
+            }
+        });
         return 1;
     }
 
@@ -452,44 +455,52 @@ final class RealtyWorldCommands {
         // Membership gate: region members, owners, or the capture.others permission.
         boolean allowed = Permissions.has(source, "realty.command.schematic.capture.others")
                 || WorldGuardBridge.hasPlayer(ref.level(), ref.id(), player.getUUID());
-        if (!allowed) {
-            LeaseholdContractEntity lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
-            FreeholdContractEntity freehold = backend.getFreeholdContract(ref.id(), ref.worldId());
-            ActorContext actor = realty.actors().forContracts(player.getUUID(), false, freehold, lease);
-            boolean manages = RegionRights.mayManage(actor, freehold, lease,
-                    WorldGuardBridge.ownership(ref.level(), ref.id(), player));
-            if (!manages) {
-                sup.fail(source, MessageKeys.SCHEMATIC_NO_PERMISSION, Placeholder.unparsed("region", ref.id()));
-                return 0;
+        var owner = allowed ? RegionRights.Owner.NONE : WorldGuardBridge.ownership(ref.level(), ref.id(), player);
+        var playerId = player.getUUID();
+        var actors = realty.actors();
+        sup.async(source, () -> {
+            if (!allowed) {
+                var lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
+                var freehold = backend.getFreeholdContract(ref.id(), ref.worldId());
+                var actor = actors.forContracts(playerId, false, freehold, lease);
+                if (!RegionRights.mayManage(actor, freehold, lease, owner)) return MessageKeys.SCHEMATIC_NO_PERMISSION;
             }
-        }
-        if (!backend.isRegistered(ref.id(), ref.worldId())) {
-            sup.fail(source, MessageKeys.SCHEMATIC_NOT_REGISTERED, Placeholder.unparsed("region", ref.id()));
-            return 0;
-        }
-        String regionId = ref.id();
-        UUID worldId = ref.worldId();
-        com.sk89q.worldedit.world.World weWorld = NeoForgeAdapter.adapt(ref.level());
-        CuboidRegion weRegion = new CuboidRegion(weWorld,
-                BlockVector3.at(ref.bounds().minX(), floor, ref.bounds().minZ()),
-                BlockVector3.at(ref.bounds().maxX(), ref.bounds().maxY(), ref.bounds().maxZ()));
-        int dataVersion = WorldEdit.getInstance().getPlatformManager()
-                .queryCapability(Capability.WORLD_EDITING).getDataVersion();
-        TickSlicedCopy copy = TickSlicedCopy.start(weWorld, weRegion,
-                settings.schematicCaptureBlocksPerTick(), realty.tickScheduler(),
-                clipboard -> persistSchematic(source, backend, regionId, worldId, clipboard, dataVersion),
-                reason -> {
-                    realty.captureRegistry().finish(regionId, worldId);
-                    sup.fail(source, MessageKeys.SCHEMATIC_ABORTED,
-                            Placeholder.unparsed("region", regionId), Placeholder.unparsed("reason", reason));
-                });
-        if (!realty.captureRegistry().begin(regionId, worldId, copy)) {
-            copy.cancel();
-            sup.fail(source, MessageKeys.SCHEMATIC_ALREADY_RUNNING, Placeholder.unparsed("region", regionId));
-            return 0;
-        }
-        sup.info(source, MessageKeys.SCHEMATIC_STARTED,
-                Placeholder.unparsed("region", regionId), Placeholder.unparsed("volume", String.valueOf(volume)));
+            return backend.isRegistered(ref.id(), ref.worldId()) ? null : MessageKeys.SCHEMATIC_NOT_REGISTERED;
+        }, error -> {
+            if (backend != realty.backend() || player.isRemoved()) return;
+            if (error != null) {
+                sup.fail(source, error, Placeholder.unparsed("region", ref.id()));
+                return;
+            }
+            if (!ref.equals(RegionOps.regionInLevel(ref.level(), ref.id()))) {
+                sup.fail(source, MessageKeys.SCHEMATIC_ABORTED, Placeholder.unparsed("region", ref.id()),
+                        Placeholder.unparsed("reason", "Region changed during authorization"));
+                return;
+            }
+            String regionId = ref.id();
+            UUID worldId = ref.worldId();
+            com.sk89q.worldedit.world.World weWorld = NeoForgeAdapter.adapt(ref.level());
+            CuboidRegion weRegion = new CuboidRegion(weWorld,
+                    BlockVector3.at(ref.bounds().minX(), floor, ref.bounds().minZ()),
+                    BlockVector3.at(ref.bounds().maxX(), ref.bounds().maxY(), ref.bounds().maxZ()));
+            int dataVersion = WorldEdit.getInstance().getPlatformManager()
+                    .queryCapability(Capability.WORLD_EDITING).getDataVersion();
+            TickSlicedCopy copy = TickSlicedCopy.start(weWorld, weRegion,
+                    settings.schematicCaptureBlocksPerTick(), realty.tickScheduler(),
+                    clipboard -> persistSchematic(source, backend, regionId, worldId, clipboard, dataVersion),
+                    reason -> {
+                        realty.captureRegistry().finish(regionId, worldId);
+                        sup.fail(source, MessageKeys.SCHEMATIC_ABORTED,
+                                Placeholder.unparsed("region", regionId), Placeholder.unparsed("reason", reason));
+                    });
+            if (!realty.captureRegistry().begin(regionId, worldId, copy)) {
+                copy.cancel();
+                sup.fail(source, MessageKeys.SCHEMATIC_ALREADY_RUNNING, Placeholder.unparsed("region", regionId));
+                return;
+            }
+            sup.info(source, MessageKeys.SCHEMATIC_STARTED,
+                    Placeholder.unparsed("region", regionId), Placeholder.unparsed("volume", String.valueOf(volume)));
+        });
         return 1;
     }
 
@@ -812,25 +823,27 @@ final class RealtyWorldCommands {
         }
         UUID playerId = player.getUUID();
         if (!confirmed) {
-            LeaseholdContractEntity lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
-            if (lease == null) {
-                sup.fail(source, MessageKeys.SUBREGION_DELETE_NOT_SUBREGION, Placeholder.unparsed("region", ref.id()));
-                return 0;
-            }
-            if (lease.tenantId() == null) {
-                sup.info(source, MessageKeys.SUBREGION_DELETE_CONFIRM_VACANT,
-                        Placeholder.unparsed("region", ref.id()),
-                        Placeholder.unparsed("parent", ref.bounds().parentId()));
-            } else {
-                LocalDateTime ends = lease.terminationEffectiveDate() != null
-                        ? lease.terminationEffectiveDate()
-                        : LocalDateTime.now().plusSeconds(realty.config().settings().terminationNoticeSeconds());
-                sup.info(source, MessageKeys.SUBREGION_DELETE_CONFIRM_RENTED,
-                        Placeholder.unparsed("region", ref.id()),
-                        Placeholder.unparsed("date", RealtyCommandSupport.fmtTime(ends)));
-            }
-            sup.info(source, realty.messages().commandLink(MessageKeys.SUBREGION_DELETE_CONFIRM_LINK,
-                    "/realty subregion delete " + ref.id() + " --confirm"));
+            sup.async(source, () -> backend.getLeaseholdContract(ref.id(), ref.worldId()), lease -> {
+                if (backend != realty.backend() || player.isRemoved()) return;
+                if (lease == null) {
+                    sup.fail(source, MessageKeys.SUBREGION_DELETE_NOT_SUBREGION, Placeholder.unparsed("region", ref.id()));
+                    return;
+                }
+                if (lease.tenantId() == null) {
+                    sup.info(source, MessageKeys.SUBREGION_DELETE_CONFIRM_VACANT,
+                            Placeholder.unparsed("region", ref.id()),
+                            Placeholder.unparsed("parent", ref.bounds().parentId()));
+                } else {
+                    LocalDateTime ends = lease.terminationEffectiveDate() != null
+                            ? lease.terminationEffectiveDate()
+                            : LocalDateTime.now().plusSeconds(realty.config().settings().terminationNoticeSeconds());
+                    sup.info(source, MessageKeys.SUBREGION_DELETE_CONFIRM_RENTED,
+                            Placeholder.unparsed("region", ref.id()),
+                            Placeholder.unparsed("date", RealtyCommandSupport.fmtTime(ends)));
+                }
+                sup.info(source, realty.messages().commandLink(MessageKeys.SUBREGION_DELETE_CONFIRM_LINK,
+                        "/realty subregion delete " + ref.id() + " --confirm"));
+            });
             return 1;
         }
         boolean bypass = Permissions.has(source, "realty.command.subregion.delete.others");

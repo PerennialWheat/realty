@@ -20,6 +20,28 @@ class ChunkSignBatcherTest {
     private final UUID world = UUID.randomUUID();
 
     @Test
+    void clicksJoinInFlightReadAndExpireWithTheirTicket() {
+        var clicks = new java.util.ArrayList<Integer>();
+        var player = UUID.randomUUID();
+        queue.load(world, 1, 2);
+        later.remove().run();
+        queue.afterLoad(world, 1, 2, player, () -> clicks.add(1));
+        queue.afterLoad(world, 1, 2, player, () -> clicks.add(2));
+        assertTrue(later.isEmpty());
+        assertTrue(queue.finish(world, batches.get(world).getFirst()));
+        assertTrue(clicks.isEmpty());
+        later.remove().run();
+        assertEquals(List.of(2), clicks);
+        queue.invalidate(world, 1, 2);
+        queue.afterLoad(world, 1, 2, player, () -> clicks.add(3));
+        later.remove().run();
+        assertTrue(queue.finish(world, batches.get(world).getFirst()));
+        queue.reload();
+        later.remove().run();
+        assertEquals(List.of(2), clicks);
+    }
+
+    @Test
     void deduplicatesWithinWorldAndDropsUnloadedChunks() {
         var other = UUID.randomUUID();
         for (int i = 0; i < 65; i++) queue.load(world, i, -1);

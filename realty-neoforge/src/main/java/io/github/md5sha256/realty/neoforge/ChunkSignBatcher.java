@@ -18,6 +18,7 @@ final class ChunkSignBatcher {
     static final class Ticket {
         private final ChunkBounds bounds;
         private boolean ready;
+        private Map<UUID, Runnable> clicks;
 
         Ticket(ChunkBounds bounds) {
             this.bounds = bounds;
@@ -64,10 +65,36 @@ final class ChunkSignBatcher {
         return current != null && current.ready;
     }
 
+    /** Keep only the latest interaction per player during a load, including held-click repeats. */
+    void afterLoad(UUID world, int x, int z, UUID player, Runnable action) {
+        var bounds = ChunkBounds.ofChunk(x, z);
+        var ticket = loading.getOrDefault(world, Map.of()).get(bounds);
+        if (ticket == null) {
+            load(world, x, z);
+            ticket = loading.get(world).get(bounds);
+        }
+        if (ticket.ready) {
+            action.run();
+            return;
+        }
+        if (ticket.clicks == null) ticket.clicks = new LinkedHashMap<>();
+        ticket.clicks.put(player, action);
+    }
+
     boolean finish(UUID world, Ticket ticket) {
         var tickets = loading.get(world);
         if (ticket.ready || tickets == null || tickets.get(ticket.bounds()) != ticket) return false;
         ticket.ready = true;
+        if (ticket.clicks != null) {
+            // Let the rest of this batch populate the cache before resolving the click.
+            var callbacks = ticket.clicks;
+            ticket.clicks = null;
+            later.execute(() -> {
+                if (loading.get(world) == tickets && tickets.get(ticket.bounds()) == ticket) {
+                    callbacks.values().forEach(Runnable::run);
+                }
+            });
+        }
         return true;
     }
 

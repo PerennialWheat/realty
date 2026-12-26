@@ -1,7 +1,6 @@
 package io.github.md5sha256.realty.neoforge;
 
 import io.github.md5sha256.realty.Realty;
-import io.github.md5sha256.realty.database.SqlSessionWrapper;
 import io.github.md5sha256.realty.localisation.MessageKeys;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
@@ -109,14 +108,17 @@ public final class RealtyListeners {
             return;
         }
         UUID worldId = RegionOps.worldId(level);
-        var signs = realty.signs();
-        var sign = signs.signRegionAt(worldId, pos.getX(), pos.getY(), pos.getZ());
-        if (sign == null) {
-            return;
-        }
-        if (event instanceof net.neoforged.bus.api.ICancellableEvent cancellable) {
+        var target = pos.immutable();
+        boolean handled = realty.signs().handleClick(worldId, target, player.getUUID(),
+                sign -> runSign(player, level, worldId, target, rightClick, sign));
+        if (handled && event instanceof net.neoforged.bus.api.ICancellableEvent cancellable) {
             cancellable.setCanceled(true);
         }
+    }
+
+    private void runSign(ServerPlayer player, ServerLevel level, UUID worldId, BlockPos pos,
+                         boolean rightClick, io.github.md5sha256.realty.api.SignCache.SignCacheEntry sign) {
+        var signs = realty.signs();
         var backend = realty.backend();
         if (backend == null) return;
         realty.executors().dbExec().execute(() -> {
@@ -146,7 +148,7 @@ public final class RealtyListeners {
         });
     }
 
-    @SubscribeEvent
+    @SubscribeEvent(priority = net.neoforged.bus.api.EventPriority.LOWEST)
     public void onBlockBreak(BlockEvent.BreakEvent event) {
         if (!(event.getLevel() instanceof ServerLevel level)) {
             return;
@@ -155,21 +157,10 @@ public final class RealtyListeners {
         if (!(level.getBlockEntity(pos) instanceof SignBlockEntity)) {
             return;
         }
-        UUID worldId = RegionOps.worldId(level);
-        var database = realty.database();
-        if (database == null) return;
         var player = event.getPlayer() instanceof ServerPlayer sender ? sender : null;
-        realty.executors().dbExec().execute(() -> {
-            try (SqlSessionWrapper session = database.openSession(true)) {
-                if (session.realtySignMapper().deleteByPosition(worldId, pos.getX(), pos.getY(), pos.getZ()) == 0) return;
-                realty.mainThread().execute(() -> {
-                    if (database != realty.database()) return;
-                    realty.signs().removed(worldId, pos.getX(), pos.getY(), pos.getZ());
-                    if (player != null && !player.isRemoved()) AdventureSupport.send(player,
-                            realty.messages().messageFor(MessageKeys.SIGN_REMOVE_SUCCESS));
-                });
-            } catch (RuntimeException failure) {
-                realty.logger().log(Level.WARNING, "Could not remove Realty sign row after a sign was broken", failure);
+        realty.signs().remove(level, pos.immutable(), false, result -> {
+            if (result == SignService.Change.REMOVED && player != null && !player.isRemoved()) {
+                AdventureSupport.send(player, realty.messages().messageFor(MessageKeys.SIGN_REMOVE_SUCCESS));
             }
         });
     }
