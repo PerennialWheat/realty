@@ -21,7 +21,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.function.LongSupplier;
 import java.util.logging.Level;
@@ -48,7 +47,9 @@ public final class OfflineNotificationStore {
     private final Executor executor;
     private final LongSupplier clock;
     private final Map<UUID, Deque<Entry>> pending = new LinkedHashMap<>();
-    private CompletableFuture<Void> saveChain = CompletableFuture.completedFuture(null);
+    private final Object disk = new Object();
+    private volatile long revision;
+    private boolean scheduled;
     private boolean dirty;
 
     public OfflineNotificationStore(@NotNull Path file, @NotNull Logger logger, @NotNull Executor executor) {
@@ -200,25 +201,57 @@ public final class OfflineNotificationStore {
 
     /** Writes the current queue to disk immediately, if it has unsaved changes. */
     public synchronized void flush() {
+        // Only explicit reload and shutdown wait for disk. Supersede any older snapshot.
         if (dirty) {
-            saveNow();
+            revision++;
+            synchronized (disk) {
+                dirty = !saveNow(pending);
+            }
         }
     }
 
     private synchronized void scheduleSave() {
-        saveChain = saveChain.handle((ignored, failure) -> null).thenRunAsync(() -> {
-            synchronized (this) {
-                if (dirty) {
-                    saveNow();
-                }
-            }
-        }, executor);
+        revision++;
+        if (scheduled) return;
+        scheduled = true;
+        try {
+            executor.execute(this::saveChanges);
+        } catch (java.util.concurrent.RejectedExecutionException stopped) {
+            scheduled = false;
+            logger.log(Level.WARNING, "Offline notice save deferred until flush", stopped);
+        }
     }
 
-    private void saveNow() {
+    private void saveChanges() {
+        while (true) {
+            Map<UUID, List<Entry>> snapshot = new LinkedHashMap<>();
+            long version;
+            synchronized (this) {
+                if (!dirty) {
+                    scheduled = false;
+                    return;
+                }
+                version = revision;
+                pending.forEach((id, queue) -> snapshot.put(id, List.copyOf(queue)));
+            }
+            // Never acquire the inbox monitor while holding the disk lock.
+            boolean saved;
+            synchronized (disk) {
+                saved = version == revision && saveNow(snapshot);
+            }
+            synchronized (this) {
+                if (version != revision) continue;
+                dirty = !saved;
+                scheduled = false;
+                return;
+            }
+        }
+    }
+
+    private boolean saveNow(Map<UUID, ? extends Iterable<Entry>> entries) {
         JsonObject pendingNode = new JsonObject();
         long cutoff = clock.getAsLong() - MAX_AGE_MILLIS;
-        for (Map.Entry<UUID, Deque<Entry>> playerEntry : pending.entrySet()) {
+        for (var playerEntry : entries.entrySet()) {
             JsonArray array = new JsonArray();
             for (Entry entry : playerEntry.getValue()) {
                 if (entry.queuedAt() < cutoff) {
@@ -248,9 +281,10 @@ public final class OfflineNotificationStore {
             } catch (AtomicMoveNotSupportedException unsupported) {
                 Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
             }
-            dirty = false;
+            return true;
         } catch (IOException | RuntimeException failure) {
             logger.log(Level.WARNING, "Could not save Realty offline notifications to " + file, failure);
+            return false;
         }
     }
 
