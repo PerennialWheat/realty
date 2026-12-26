@@ -1,6 +1,7 @@
 package io.github.md5sha256.realty.neoforge;
 
 import com.sk89q.worldedit.math.BlockVector3;
+import com.sk89q.worldedit.util.Location;
 import com.sk89q.worldedit.world.World;
 import com.sk89q.worldguard.WorldGuard;
 import com.sk89q.worldguard.protection.ApplicableRegionSet;
@@ -17,7 +18,9 @@ import com.sk89q.worldguard.protection.regions.ProtectedCuboidRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedPolygonalRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import de.kuro.worldguard.api.WorldGuardNeoForge;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -280,23 +283,29 @@ public final class WorldGuardBridge {
         return region != null && region.getMembers().contains(player);
     }
 
-    /** Whether the player is an owner of the region or of any parent region (WorldGuard's isOwner). */
-    public static boolean isOwnerOrInherited(ServerLevel level, String id, UUID player) {
-        ProtectedRegion region = regionOrNull(level, id);
-        if (region == null) {
+    /** WorldGuard build rights apply at the physical sign, independent of the advertised plot. */
+    static boolean canBuildAt(ServerPlayer player, BlockPos target) {
+        World world = WorldGuardNeoForge.world(player.serverLevel());
+        var local = WorldGuardNeoForge.player(player);
+        if (world == null || local == null) {
             return false;
         }
-        if (region.getOwners().contains(player)) {
-            return true;
+        var platform = WorldGuard.getInstance().getPlatform();
+        Location location = new Location(world, target.getX(), target.getY(), target.getZ());
+        return platform.getSessionManager().hasBypass(local, world)
+                || platform.getRegionContainer().createQuery().testBuild(location, local, Flags.BUILD);
+    }
+
+    static RegionRights.Owner ownership(ServerLevel level, String id, ServerPlayer player) {
+        ProtectedRegion region = regionOrNull(level, id);
+        var local = WorldGuardNeoForge.player(player);
+        if (region == null || local == null) {
+            return RegionRights.Owner.NONE;
         }
-        ProtectedRegion parent = region.getParent();
-        while (parent != null) {
-            if (parent.getOwners().contains(player)) {
-                return true;
-            }
-            parent = parent.getParent();
+        if (region.getOwners().contains(local)) {
+            return RegionRights.Owner.DIRECT;
         }
-        return false;
+        return region.isOwner(local) ? RegionRights.Owner.INHERITED : RegionRights.Owner.NONE;
     }
 
     public static boolean isDirectOwner(ServerLevel level, String id, UUID player) {

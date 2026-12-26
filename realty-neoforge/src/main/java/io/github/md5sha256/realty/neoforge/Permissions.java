@@ -24,66 +24,16 @@ import java.util.UUID;
  */
 public final class Permissions {
 
-    // Keep in sync with realty-paper/src/main/resources/paper-plugin.yml.
-    private static final java.util.Set<String> DEFAULT_TRUE = java.util.Set.of(
-            "realty.command.agent.invite.accept",
-            "realty.command.agent.invite.reject",
-            "realty.command.help",
-            "realty.command.history",
-            "realty.command.info",
-            "realty.command.list",
-            "realty.command.offer.send",
-            "realty.command.offer.inbox",
-            "realty.command.offer.outbox",
-            "realty.command.offer.pay",
-            "realty.command.offer.withdraw",
-            "realty.command.offer.reject",
-            "realty.command.offer.toggle",
-            "realty.command.fee.set",
-            "realty.command.fee.remove",
-            "realty.command.fee.list",
-            "realty.command.fee.approve",
-            "realty.command.fee.reject",
-            "realty.command.levy.set",
-            "realty.command.levy.clear",
-            "realty.command.levy.list",
-            "realty.command.auction.info",
-            "realty.command.auction.bid",
-            "realty.command.buy",
-            "realty.command.auction.paybid",
-            "realty.command.extend",
-            "realty.command.rent",
-            "realty.command.unrent",
-            "realty.command.set.price",
-            "realty.command.set.duration",
-            "realty.command.set.maxextensions",
-            "realty.command.unset.price",
-            "realty.command.search",
-            "realty.command.tag.add",
-            "realty.command.tag.remove",
-            "realty.command.tag.list",
-            "realty.command.modify.accept",
-            "realty.command.modify.reject",
-            "realty.command.modify.withdraw",
-            "realty.command.modify.inbox",
-            "realty.command.modify.outbox",
-            "realty.command.terminate");
-
     private static volatile LuckPerms luckPerms;
 
     private Permissions() {
-    }
-
-    public static boolean isAdmin(CommandSourceStack source) {
-        return has(source, "realty.admin");
     }
 
     /** An explicit player permission overrides the vanilla operator default. */
     public static boolean has(CommandSourceStack source, String node) {
         ServerPlayer player = source.getPlayer();
         Boolean explicit = player == null ? null : luckPermsValue(player.getUUID(), node);
-        return explicit != null ? explicit : source.hasPermission(2)
-                || (player != null && DEFAULT_TRUE.contains(node));
+        return PermissionDefaults.allowed(node, explicit, source.hasPermission(2), player != null);
     }
 
     /** A tag permission with its configured default (OP, TRUE or FALSE). */
@@ -111,14 +61,6 @@ public final class Permissions {
             return true;
         }
         fail(source, MessageKeys.COMMON_NO_PERMISSION_ACTION, what);
-        return false;
-    }
-
-    public static boolean requireAdmin(CommandSourceStack source, String what) {
-        if (isAdmin(source)) {
-            return true;
-        }
-        fail(source, MessageKeys.COMMON_NEED_OPERATOR, what);
         return false;
     }
 

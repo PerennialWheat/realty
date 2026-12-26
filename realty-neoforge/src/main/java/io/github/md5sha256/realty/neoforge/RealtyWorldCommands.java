@@ -300,18 +300,16 @@ final class RealtyWorldCommands {
             sup.fail(source, MessageKeys.SIGN_PLACE_NOT_A_SIGN);
             return 0;
         }
+        if (!RegionOps.worldGuardAvailable() || !WorldGuardBridge.canBuildAt(player, target)) {
+            sup.fail(source, MessageKeys.SIGN_PLACE_NO_BUILD_ACCESS);
+            return 0;
+        }
         boolean bypass = Permissions.has(source, "realty.command.sign.place.bypass");
         if (!bypass) {
             LeaseholdContractEntity lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
             ActorContext actor = realty.actors().forRegion(player.getUUID(), false, ref);
             if (lease == null || !actor.mayManage(lease.landlord())) {
                 sup.fail(source, MessageKeys.SIGN_PLACE_NOT_LANDLORD, Placeholder.unparsed("region", ref.id()));
-                return 0;
-            }
-            // The sign must sit somewhere the player may build (region owner/member or outside any region).
-            if (RegionOps.worldGuardAvailable() && !WorldGuardBridge.isOwnerOrInherited(ref.level(), ref.id(),
-                    player.getUUID()) && !WorldGuardBridge.hasPlayer(ref.level(), ref.id(), player.getUUID())) {
-                sup.fail(source, MessageKeys.SIGN_PLACE_NO_BUILD_ACCESS);
                 return 0;
             }
         }
@@ -453,15 +451,13 @@ final class RealtyWorldCommands {
         }
         // Membership gate: region members, owners, or the capture.others permission.
         boolean allowed = Permissions.has(source, "realty.command.schematic.capture.others")
-                || WorldGuardBridge.hasPlayer(ref.level(), ref.id(), player.getUUID())
-                || WorldGuardBridge.isOwnerOrInherited(ref.level(), ref.id(), player.getUUID());
+                || WorldGuardBridge.hasPlayer(ref.level(), ref.id(), player.getUUID());
         if (!allowed) {
-            ActorContext actor = realty.actors().forRegion(player.getUUID(), false, ref);
             LeaseholdContractEntity lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
             FreeholdContractEntity freehold = backend.getFreeholdContract(ref.id(), ref.worldId());
-            boolean manages = (lease != null && actor.mayManage(lease.landlord()))
-                    || (freehold != null && (freehold.titleHolderParty() != null
-                    ? actor.mayManage(freehold.titleHolderParty()) : actor.mayDispose(freehold)));
+            ActorContext actor = realty.actors().forContracts(player.getUUID(), false, freehold, lease);
+            boolean manages = RegionRights.mayManage(actor, freehold, lease,
+                    WorldGuardBridge.ownership(ref.level(), ref.id(), player));
             if (!manages) {
                 sup.fail(source, MessageKeys.SCHEMATIC_NO_PERMISSION, Placeholder.unparsed("region", ref.id()));
                 return 0;
@@ -682,7 +678,7 @@ final class RealtyWorldCommands {
         }
         UUID playerId = player.getUUID();
         UUID worldId = RegionOps.worldId(level);
-        boolean bypass = Permissions.has(source, "realty.command.subregion.confirm.bypass") || Permissions.isAdmin(source);
+        boolean bypass = Permissions.has(source, "realty.command.subregion.confirm.bypass");
         List<ProtectedRegion> candidates = SubregionSelectionValidator.candidateParents(region, manager);
         ProtectedRegion parent = null;
         FreeholdContractEntity parentFreehold = null;
@@ -708,7 +704,8 @@ final class RealtyWorldCommands {
                     WorldGuardBridge.region(level, candidate.getId()));
             ActorContext actor = realty.actors().forRegion(playerId, bypass, parentRef);
             Party holder = freehold.titleHolderParty();
-            boolean runs = holder != null ? actor.mayManage(holder) : actor.mayDispose(freehold);
+            boolean runs = RegionRights.mayManage(actor, freehold, null,
+                    WorldGuardBridge.ownership(level, candidate.getId(), player));
             if (!bypass && !runs) {
                 continue;
             }
@@ -836,7 +833,7 @@ final class RealtyWorldCommands {
                     "/realty subregion delete " + ref.id() + " --confirm"));
             return 1;
         }
-        boolean bypass = Permissions.has(source, "realty.command.subregion.delete.others") || Permissions.isAdmin(source);
+        boolean bypass = Permissions.has(source, "realty.command.subregion.delete.others");
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = realty.actors().forRegion(playerId, bypass, ref);
@@ -960,7 +957,7 @@ final class RealtyWorldCommands {
             return 0;
         }
         UUID playerId = player.getUUID();
-        boolean bypass = Permissions.has(source, "realty.command.subregion.delete.others") || Permissions.isAdmin(source);
+        boolean bypass = Permissions.has(source, "realty.command.subregion.delete.others");
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = realty.actors().forRegion(playerId, bypass, ref);
@@ -1070,7 +1067,7 @@ final class RealtyWorldCommands {
             return 0;
         }
         UUID playerId = player.getUUID();
-        boolean bypass = Permissions.has(source, "realty.command.subregion.redefine.others") || Permissions.isAdmin(source);
+        boolean bypass = Permissions.has(source, "realty.command.subregion.redefine.others");
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = realty.actors().forRegion(playerId, bypass, ref);

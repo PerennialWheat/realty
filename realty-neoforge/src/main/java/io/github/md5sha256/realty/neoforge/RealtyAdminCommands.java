@@ -166,9 +166,9 @@ final class RealtyAdminCommands {
         }
         ServerPlayer player = source.getPlayer();
         UUID playerId = player == null ? null : player.getUUID();
-        boolean bypass = Permissions.has(source, node + ".others") || Permissions.isAdmin(source);
-        boolean directOwner = playerId != null && RegionOps.worldGuardAvailable()
-                && WorldGuardBridge.isOwnerOrInherited(ref.level(), ref.id(), playerId);
+        boolean bypass = Permissions.has(source, node + ".others");
+        RegionRights.Owner owner = player != null && RegionOps.worldGuardAvailable()
+                ? WorldGuardBridge.ownership(ref.level(), ref.id(), player) : RegionRights.Owner.NONE;
         WorldGuardBridge.Domain wgMembers = WorldGuardBridge.members(ref.level(), ref.id());
         Set<UUID> memberPlayers = wgMembers == null ? Set.of() : wgMembers.players();
         Set<String> memberGroups = wgMembers == null ? Set.of() : wgMembers.groups();
@@ -184,7 +184,9 @@ final class RealtyAdminCommands {
             try {
                 ActorContext actor = playerId == null ? ActorContext.console()
                         : realty.actors().forRegion(playerId, bypass, ref);
-                boolean mayAct = playerId == null || bypass || mayManage(backend, actor, ref, directOwner);
+                boolean mayAct = playerId == null || bypass || RegionRights.mayManage(actor,
+                        backend.getFreeholdContract(ref.id(), ref.worldId()),
+                        backend.getLeaseholdContract(ref.id(), ref.worldId()), owner);
                 if (!mayAct) {
                     realty.mainThread().execute(() -> sup.fail(source,
                             add ? MessageKeys.ADD_NO_PERMISSION : MessageKeys.REMOVE_NO_PERMISSION));
@@ -207,19 +209,6 @@ final class RealtyAdminCommands {
             }
         });
         return 1;
-    }
-
-    private boolean mayManage(RealtyBackend backend, ActorContext actor, RegionOps.RegionRef ref, boolean directOwner) {
-        FreeholdContractEntity freehold = backend.getFreeholdContract(ref.id(), ref.worldId());
-        LeaseholdContractEntity lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
-        if (freehold != null) {
-            Party titleHolder = freehold.titleHolderParty();
-            return titleHolder != null ? actor.mayManage(titleHolder) : directOwner || actor.mayDispose(freehold);
-        }
-        if (lease != null) {
-            return (lease.tenantId() != null && directOwner) || actor.mayManage(lease.landlord());
-        }
-        return directOwner;
     }
 
     private void handleAdd(CommandSourceStack source, RealtyBackend backend, RegionOps.RegionRef ref,
@@ -1663,7 +1652,7 @@ final class RealtyAdminCommands {
         }
         ServerPlayer player = source.getPlayer();
         UUID playerId = player == null ? null : player.getUUID();
-        boolean bypass = Permissions.has(source, "realty.command.rename.others") || Permissions.isAdmin(source);
+        boolean bypass = Permissions.has(source, "realty.command.rename.others");
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = playerId == null ? ActorContext.console()
@@ -1774,10 +1763,9 @@ final class RealtyAdminCommands {
             return 0;
         }
         UUID playerId = player.getUUID();
-        boolean bypass = Permissions.has(source, "realty.command.redefine.others") || Permissions.isAdmin(source);
+        // As on Paper, realty.command.redefine itself is the administrative gate.
         realty.executors().dbExec().execute(() -> {
             try {
-                ActorContext actor = realty.actors().forRegion(playerId, bypass, ref);
                 LeaseholdContractEntity lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
                 FreeholdContractEntity freehold = backend.getFreeholdContract(ref.id(), ref.worldId());
                 if (lease == null && freehold == null) {
@@ -1787,18 +1775,6 @@ final class RealtyAdminCommands {
                 }
                 boolean subregion = lease != null && old.parentId() != null
                         && backend.getFreeholdContract(old.parentId(), ref.worldId()) != null;
-                if (!bypass) {
-                    if (!subregion || !actor.mayManage(lease.landlord())) {
-                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.REDEFINE_NOT_AUTHORIZED,
-                                Placeholder.unparsed("region", ref.id())));
-                        return;
-                    }
-                    if (lease.tenantId() != null) {
-                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.REDEFINE_OCCUPIED,
-                                Placeholder.unparsed("region", ref.id())));
-                        return;
-                    }
-                }
                 UUID occupantId = lease != null && lease.tenantId() != null ? lease.tenantId()
                         : (freehold == null ? null : freehold.titleHolderId());
                 realty.mainThread().execute(() -> {

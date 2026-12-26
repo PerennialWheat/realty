@@ -49,7 +49,10 @@ tasks.processResources {
     }
 }
 
-tasks.test { useJUnitPlatform() }
+tasks.test {
+    useJUnitPlatform()
+    inputs.file("../realty-paper/src/main/resources/paper-plugin.yml")
+}
 
 dependencies {
     testImplementation(platform("org.junit:junit-bom:5.11.4"))

@@ -371,7 +371,7 @@ public final class RealtyCommands {
     }
 
     private static boolean admin(CommandSourceStack source) {
-        return Permissions.isAdmin(source) || Permissions.has(source, "realty.command.reload")
+        return Permissions.has(source, "realty.command.reload")
                 || Permissions.has(source, "realty.command.create.freehold")
                 || Permissions.has(source, "realty.command.create.leasehold")
                 || Permissions.has(source, "realty.command.delete");
@@ -1584,17 +1584,15 @@ public final class RealtyCommands {
             return 0;
         }
         ServerPlayer player = source.getPlayer();
-        boolean bypass = Permissions.has(source, "realty.command.transfer.others") || Permissions.isAdmin(source);
+        boolean bypass = Permissions.has(source, "realty.command.transfer.others");
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = player == null ? ActorContext.console()
                         : realty.actors().forRegion(player.getUUID(), bypass, ref, newHolder);
-                if (!actor.bypass() && newHolder instanceof Party.Account || newHolder instanceof Party.Group) {
-                    if (!actor.mayReassign(newHolder)) {
-                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.TRANSFER_NOT_ALLOWED_TO_GIVE,
-                                Placeholder.unparsed("party", realty.partyNames().display(newHolder))));
-                        return;
-                    }
+                if (!io.github.md5sha256.realty.command.util.SetRouting.mayGive(actor, newHolder)) {
+                    realty.mainThread().execute(() -> sup.fail(source, MessageKeys.TRANSFER_NOT_ALLOWED_TO_GIVE,
+                            Placeholder.unparsed("party", realty.partyNames().display(newHolder))));
+                    return;
                 }
                 RealtyBackend.SetTitleHolderResult result = backend.transferTitleHolder(ref.id(), ref.worldId(),
                         newHolder, actor);
@@ -2341,7 +2339,7 @@ public final class RealtyCommands {
         UUID playerId = player.getUUID();
         realty.executors().dbExec().execute(() -> {
             try {
-                ActorContext actor = realty.actors().forRegion(playerId, Permissions.isAdmin(source), ref);
+                ActorContext actor = realty.actors().forRegion(playerId, false, ref);
                 RealtyBackend.AcceptOfferResult result = backend.acceptOffer(ref.id(), ref.worldId(), actor, offerer);
                 realty.mainThread().execute(() -> {
                     switch (result) {
@@ -2407,7 +2405,7 @@ public final class RealtyCommands {
         UUID playerId = player.getUUID();
         realty.executors().dbExec().execute(() -> {
             try {
-                ActorContext actor = realty.actors().forRegion(playerId, Permissions.isAdmin(source), ref);
+                ActorContext actor = realty.actors().forRegion(playerId, false, ref);
                 RealtyBackend.RejectOfferResult result = backend.rejectOffer(ref.id(), ref.worldId(), actor, offerer);
                 realty.mainThread().execute(() -> {
                     switch (result) {
@@ -2454,7 +2452,7 @@ public final class RealtyCommands {
         UUID playerId = player.getUUID();
         realty.executors().dbExec().execute(() -> {
             try {
-                ActorContext actor = realty.actors().forRegion(playerId, Permissions.isAdmin(source), ref);
+                ActorContext actor = realty.actors().forRegion(playerId, false, ref);
                 RealtyBackend.RejectAllOffersResult result = backend.rejectAllOffers(ref.id(), ref.worldId(), actor);
                 realty.mainThread().execute(() -> {
                     switch (result) {
@@ -2617,7 +2615,7 @@ public final class RealtyCommands {
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = player == null ? ActorContext.console()
-                        : realty.actors().forRegion(player.getUUID(), Permissions.isAdmin(source), ref);
+                        : realty.actors().forRegion(player.getUUID(), false, ref);
                 List<RealtyBackend.Placed> offerers = backend.listOfferers(ref.id(), ref.worldId(), actor);
                 realty.mainThread().execute(() -> {
                     if (offerers.isEmpty()) {
@@ -2942,7 +2940,7 @@ public final class RealtyCommands {
         UUID playerId = player.getUUID();
         realty.executors().dbExec().execute(() -> {
             try {
-                ActorContext actor = realty.actors().forRegion(playerId, Permissions.isAdmin(source), ref);
+                ActorContext actor = realty.actors().forRegion(playerId, false, ref);
                 RealtyBackend.CreateAuctionResult result = backend.createAuction(ref.id(), ref.worldId(), actor,
                         bidSeconds, paymentSeconds, minBid, minStep);
                 realty.mainThread().execute(() -> {
@@ -3263,11 +3261,13 @@ public final class RealtyCommands {
             return 0;
         }
         UUID playerId = player.getUUID();
-        boolean admin = Permissions.isAdmin(source);
-        boolean bypassConflict = Permissions.has(source, "realty.bypass.conflict-of-interest");
+        // Paper checks the invited agent's exemption. Offline agents are checked again on acceptance.
+        ServerPlayer onlineInvitee = source.getServer().getPlayerList().getPlayer(inviteeId);
+        boolean bypassConflict = onlineInvitee != null
+                && Permissions.has(onlineInvitee.createCommandSourceStack(), "realty.bypass.conflict-of-interest");
         realty.executors().dbExec().execute(() -> {
             try {
-                ActorContext inviter = realty.actors().forRegion(playerId, admin, ref);
+                ActorContext inviter = realty.actors().forRegion(playerId, false, ref);
                 ActorContext invitee = realty.actors().forRegion(inviteeId, false, ref);
                 RealtyBackend.InviteAgentResult result = backend.inviteAgent(ref.id(), ref.worldId(), inviter,
                         invitee, bypassConflict);
@@ -3436,13 +3436,12 @@ public final class RealtyCommands {
             return 0;
         }
         UUID playerId = player.getUUID();
-        boolean admin = Permissions.isAdmin(source);
         realty.executors().dbExec().execute(() -> {
             try {
-                ActorContext actor = realty.actors().forRegion(playerId, admin, ref);
+                ActorContext actor = realty.actors().forRegion(playerId, false, ref);
                 // Only someone who may dispose of the region can withdraw its invites.
                 FreeholdContractEntity withdrawFreehold = backend.getFreeholdContract(ref.id(), ref.worldId());
-                if (!admin && (withdrawFreehold == null || !actor.mayDispose(withdrawFreehold))) {
+                if (withdrawFreehold == null || !actor.mayDispose(withdrawFreehold)) {
                     realty.mainThread().execute(() -> sup.fail(source, MessageKeys.AGENT_INVITE_WITHDRAW_NOT_FOUND,
                             Placeholder.unparsed("player", realty.partyNames().display(inviteeId)),
                             Placeholder.unparsed("region", ref.id())));
@@ -3500,12 +3499,11 @@ public final class RealtyCommands {
             return 0;
         }
         UUID playerId = player.getUUID();
-        boolean admin = Permissions.isAdmin(source);
         realty.executors().dbExec().execute(() -> {
             try {
-                ActorContext actor = realty.actors().forRegion(playerId, admin, ref);
+                ActorContext actor = realty.actors().forRegion(playerId, false, ref);
                 FreeholdContractEntity removeFreehold = backend.getFreeholdContract(ref.id(), ref.worldId());
-                if (!admin && (removeFreehold == null || !actor.mayDispose(removeFreehold))) {
+                if (removeFreehold == null || !actor.mayDispose(removeFreehold)) {
                     realty.mainThread().execute(() -> sup.fail(source, MessageKeys.AGENT_REMOVE_NOT_FOUND,
                             Placeholder.unparsed("player", realty.partyNames().display(auctioneerId)),
                             Placeholder.unparsed("region", ref.id())));
