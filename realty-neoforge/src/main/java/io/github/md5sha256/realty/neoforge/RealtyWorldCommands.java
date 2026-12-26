@@ -23,7 +23,6 @@ import io.github.md5sha256.realty.database.entity.LeaseholdContractEntity;
 import io.github.md5sha256.realty.database.entity.RealtySignEntity;
 import io.github.md5sha256.realty.event.RealtyEvents;
 import io.github.md5sha256.realty.localisation.MessageKeys;
-import io.github.md5sha256.realty.schematic.CaptureCooldown;
 import io.github.md5sha256.realty.schematic.CaptureEncoding;
 import io.github.md5sha256.realty.schematic.Occlusion;
 import io.github.md5sha256.realty.schematic.TickSlicedCopy;
@@ -34,7 +33,6 @@ import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Style;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.entity.SignBlockEntity;
@@ -44,14 +42,12 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * World-facing feature groups attached to {@code /realty}: tags, cleanup, signs, schematics and
@@ -691,103 +687,119 @@ final class RealtyWorldCommands {
         UUID worldId = RegionOps.worldId(level);
         boolean bypass = Permissions.has(source, "realty.command.subregion.confirm.bypass");
         List<ProtectedRegion> candidates = SubregionSelectionValidator.candidateParents(region, manager);
-        ProtectedRegion parent = null;
-        FreeholdContractEntity parentFreehold = null;
-        Party titleHolder = null;
-        boolean creatorRunsPlot = false;
-        boolean blacklisted = false;
-        for (ProtectedRegion candidate : candidates) {
-            if (candidate.getId().equals(name)) {
-                continue;
+        var ids = candidates.stream().map(ProtectedRegion::getId).toList();
+        var actors = realty.actors();
+        var database = realty.database();
+        var points = selection.points();
+        record Candidate(FreeholdContractEntity contract, ActorContext actor, boolean blocked) {}
+        sup.async(source, () -> {
+            var results = new java.util.HashMap<String, Candidate>();
+            for (String id : ids) {
+                if (id.equals(name)) continue;
+                boolean blocked = backend.getTagIdsByRegion(id, worldId).stream().anyMatch(tag ->
+                        realty.config().settings().subregionTagBlacklist().stream().anyMatch(tag::equalsIgnoreCase));
+                var freehold = blocked ? null : backend.getFreeholdContract(id, worldId);
+                var actor = freehold == null ? null : actors.forContracts(playerId, bypass, freehold, null);
+                results.put(id, new Candidate(freehold, actor, blocked));
             }
-            List<String> tags = backend.getTagIdsByRegion(candidate.getId(), worldId);
-            boolean tagBlocked = tags.stream().anyMatch(tag -> realty.config().settings().subregionTagBlacklist()
-                    .stream().anyMatch(blocked -> blocked.equalsIgnoreCase(tag)));
-            if (tagBlocked) {
-                blacklisted = true;
-                continue;
+            return results;
+        }, results -> {
+            if (backend != realty.backend() || player.isRemoved() || player.serverLevel() != level
+                    || realty.subregionWand().get(playerId) != selection || !points.equals(selection.points())) return;
+            if (manager.getRegion(name) != null) {
+                sup.fail(source, MessageKeys.SUBREGION_REGION_EXISTS, Placeholder.unparsed("region", name));
+                return;
             }
-            FreeholdContractEntity freehold = backend.getFreeholdContract(candidate.getId(), worldId);
-            if (freehold == null) {
-                continue;
+            ProtectedRegion parent = null;
+            Party titleHolder = null;
+            boolean creatorRunsPlot = false;
+            boolean blacklisted = false;
+            for (var candidate : SubregionSelectionValidator.candidateParents(region, manager)) {
+                var data = results.get(candidate.getId());
+                if (data == null) continue;
+                blacklisted |= data.blocked();
+                if (data.contract() == null) continue;
+                boolean runs = RegionRights.mayManage(data.actor(), data.contract(), null,
+                        WorldGuardBridge.ownership(level, candidate.getId(), player));
+                if ((bypass || runs) && (parent == null || candidate.volume() < parent.volume())) {
+                    parent = candidate;
+                    titleHolder = data.contract().titleHolderParty();
+                    creatorRunsPlot = runs;
+                }
             }
-            RegionOps.RegionRef parentRef = new RegionOps.RegionRef(level, worldId, candidate.getId(),
-                    WorldGuardBridge.region(level, candidate.getId()));
-            ActorContext actor = realty.actors().forRegion(playerId, bypass, parentRef);
-            Party holder = freehold.titleHolderParty();
-            boolean runs = RegionRights.mayManage(actor, freehold, null,
-                    WorldGuardBridge.ownership(level, candidate.getId(), player));
-            if (!bypass && !runs) {
-                continue;
+            if (parent == null) {
+                if (blacklisted) {
+                    sup.fail(source, MessageKeys.SUBREGION_TAG_BLACKLISTED,
+                            Placeholder.unparsed("region", name), Placeholder.unparsed("tag", ""));
+                } else {
+                    sup.fail(source, MessageKeys.SUBREGION_NO_PARENT_CANDIDATES);
+                }
+                return;
             }
-            if (parent == null || candidate.volume() < parent.volume()) {
-                parent = candidate;
-                parentFreehold = freehold;
-                titleHolder = holder;
-                creatorRunsPlot = runs;
+            ProtectedRegion sibling = SubregionSelectionValidator.overlappingSibling(region, parent, manager, null);
+            if (sibling != null) {
+                sup.fail(source, MessageKeys.SUBREGION_OVERLAPS_SIBLING, Placeholder.unparsed("sibling", sibling.getId()));
+                return;
             }
-        }
-        if (parent == null) {
-            if (blacklisted) {
-                sup.fail(source, MessageKeys.SUBREGION_TAG_BLACKLISTED,
-                        Placeholder.unparsed("region", name), Placeholder.unparsed("tag", ""));
-            } else {
-                sup.fail(source, MessageKeys.SUBREGION_NO_PARENT_CANDIDATES);
+            Party landlord = titleHolder != null && creatorRunsPlot ? titleHolder : Party.personal(playerId);
+            ProtectedRegion child = SubregionSelectionValidator.toProtectedRegion(name, region).orElse(null);
+            if (child == null) {
+                sup.fail(source, MessageKeys.SUBREGION_CREATE_ERROR,
+                        Placeholder.unparsed("error", "Unsupported selection shape."));
+                return;
             }
-            return 0;
-        }
-        ProtectedRegion sibling = SubregionSelectionValidator.overlappingSibling(region, parent, manager, null);
-        if (sibling != null) {
-            sup.fail(source, MessageKeys.SUBREGION_OVERLAPS_SIBLING, Placeholder.unparsed("sibling", sibling.getId()));
-            return 0;
-        }
-        Party landlord = titleHolder != null && creatorRunsPlot ? titleHolder : Party.personal(playerId);
-        ProtectedRegion child = SubregionSelectionValidator.toProtectedRegion(name, region).orElse(null);
-        if (child == null) {
-            sup.fail(source, MessageKeys.SUBREGION_CREATE_ERROR,
-                    Placeholder.unparsed("error", "Unsupported selection shape."));
-            return 0;
-        }
-        try {
-            manager.addRegion(child);
-            child.setParent(parent);
-            manager.save();
-        } catch (Throwable failure) {
-            sup.failError(source, MessageKeys.SUBREGION_CREATE_ERROR, failure);
-            return 0;
-        }
-        boolean success;
-        try {
-            success = backend.createLeasehold(name, worldId, finalPrice, durationSeconds, finalMaxRenewals, landlord);
-        } catch (RuntimeException failure) {
-            removeRegionQuietly(manager, name);
-            sup.failError(source, MessageKeys.SUBREGION_CREATE_ERROR, failure);
-            return 0;
-        }
-        if (!success) {
-            removeRegionQuietly(manager, name);
-            sup.fail(source, MessageKeys.SUBREGION_CREATE_ERROR,
-                    Placeholder.unparsed("error", "Region '" + name + "' is already registered."));
-            return 0;
-        }
-        String tagsRaw = opts.value("--tags");
-        if (tagsRaw != null && !tagsRaw.isBlank()) {
-            try (SqlSessionWrapper session = realty.database().openSession(true)) {
-                for (String tagId : tagsRaw.split(",")) {
-                    String trimmed = tagId.trim();
-                    ConfigRegionTag tag = realty.config().realtyTags().get(trimmed);
-                    if (tag != null && tagAllowed(source, tag)) {
-                        session.regionTagMapper().insert(trimmed, name, worldId);
+            try {
+                manager.addRegion(child);
+                child.setParent(parent);
+                manager.save();
+            } catch (Throwable failure) {
+                sup.failError(source, MessageKeys.SUBREGION_CREATE_ERROR, failure);
+                return;
+            }
+            String parentId = parent.getId();
+            var tags = new java.util.ArrayList<String>();
+            String tagsRaw = opts.value("--tags");
+            if (tagsRaw != null) {
+                for (String token : tagsRaw.split(",")) {
+                    var tag = realty.config().realtyTags().get(token.trim());
+                    if (tag != null && tagAllowed(source, tag)) tags.add(token.trim());
+                }
+            }
+            var key = new io.github.md5sha256.realty.api.SignCache.RegionKey(name.toLowerCase(java.util.Locale.ROOT), worldId);
+            realty.regionWork().writes.submit(key, () -> {
+                if (backend != realty.backend()
+                        || !backend.createLeasehold(name, worldId, finalPrice, durationSeconds, finalMaxRenewals, landlord)) {
+                    return false;
+                }
+                if (!tags.isEmpty()) {
+                    try (var session = database.openSession(true)) {
+                        for (String tag : tags) session.regionTagMapper().insert(tag, name, worldId);
+                    } catch (RuntimeException failure) {
+                        realty.logger().log(java.util.logging.Level.WARNING, "Could not tag " + name, failure);
                     }
                 }
-            } catch (RuntimeException ignored) {
-                // tags are best-effort
-            }
-        }
-        realty.subregionWand().clear(playerId);
-        realty.profiles().redrawRegion(name, worldId);
-        sup.info(source, MessageKeys.SUBREGION_CREATE_SUCCESS,
-                Placeholder.unparsed("region", name), Placeholder.unparsed("parent", parent.getId()));
+                return true;
+            }, (created, failure) -> {
+                if (backend != realty.backend()) {
+                    sup.fail(source, MessageKeys.COMMON_BACKEND_UNAVAILABLE);
+                    return;
+                }
+                if (failure != null || !created) {
+                    if (manager.getRegion(name) == child) removeRegionQuietly(manager, name);
+                    if (failure != null) sup.failError(source, MessageKeys.SUBREGION_CREATE_ERROR, failure);
+                    else sup.fail(source, MessageKeys.SUBREGION_CREATE_ERROR,
+                            Placeholder.unparsed("error", "Region '" + name + "' is already registered."));
+                    return;
+                }
+                realty.signs().index().add(name, worldId);
+                if (realty.subregionWand().get(playerId) == selection && points.equals(selection.points())) {
+                    realty.subregionWand().clear(playerId);
+                }
+                realty.profiles().redrawRegion(name, worldId);
+                sup.info(source, MessageKeys.SUBREGION_CREATE_SUCCESS,
+                        Placeholder.unparsed("region", name), Placeholder.unparsed("parent", parentId));
+            });
+        });
         return 1;
     }
 

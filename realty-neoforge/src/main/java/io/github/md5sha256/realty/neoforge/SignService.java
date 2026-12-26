@@ -39,6 +39,16 @@ public final class SignService {
     private final Realty realty;
     private final ChunkSignBatcher chunks;
     private final OrderedDbWork<BlockPosition> writes;
+    private volatile RegistryIndex index = new RegistryIndex();
+
+    public void install(RegistryIndex next) {
+        index = next;
+    }
+
+    RegistryIndex index() {
+        return index;
+    }
+
     private SignCache cache = new SignCache();
 
     public SignService(@NotNull Realty realty) {
@@ -63,6 +73,7 @@ public final class SignService {
         var world = RegionOps.worldId(level);
         var backend = realty.backend();
         var actors = realty.actors();
+        var inserted = new int[1];
         mutate(level, pos, db -> {
             if (!bypass) {
                 var lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
@@ -75,15 +86,23 @@ public final class SignService {
                 if (mapper.selectByPosition(world, pos.getX(), pos.getY(), pos.getZ()) != null) {
                     return Change.ALREADY_REGISTERED;
                 }
+                var region = session.realtyRegionMapper().selectByWorldGuardRegion(ref.id(), ref.worldId());
+                if (region == null) return Change.UNKNOWN_REGION;
+                inserted[0] = region.realtyRegionId();
                 return mapper.insert(world, pos.getX(), pos.getY(), pos.getZ(), ref.id(), ref.worldId()) == 1
                         ? Change.PLACED : Change.UNKNOWN_REGION;
             }
-        }, done);
+        }, change -> {
+            if (change == Change.PLACED) {
+                index.signs.put(world, pos.getX(), pos.getY(), pos.getZ(), inserted[0], ref.id(), ref.worldId());
+            }
+            done.accept(change);
+        });
     }
 
     void remove(ServerLevel level, BlockPos pos, boolean clear, java.util.function.Consumer<Change> done) {
         var world = RegionOps.worldId(level);
-        if (!clear && chunks.ready(world, pos.getX() >> 4, pos.getZ() >> 4)
+        if (!clear && index.signs.get(world, pos.getX(), pos.getY(), pos.getZ()) == null
                 && cache.get(world, pos.getX(), pos.getY(), pos.getZ()) == null
                 && !writes.busy(new BlockPosition(world, pos.getX(), pos.getY(), pos.getZ()))) {
             done.accept(Change.MISSING);
@@ -137,6 +156,7 @@ public final class SignService {
             return true;
         }
         if (chunks.ready(world, x >> 4, z >> 4) || realty.database() == null) return false;
+        if (index.signs.get(world, x, y, z) == null) return false;
         chunks.afterLoad(world, x >> 4, z >> 4, player, () -> {
             var sign = cache.get(world, x, y, z);
             if (sign != null) linked.accept(sign);
@@ -150,16 +170,19 @@ public final class SignService {
     }
 
     void rename(String oldId, String newId, UUID world) {
+        index.rename(oldId, newId, world);
         cache.renameRegion(oldId, newId, world);
         chunks.retryPending();
     }
 
     private void delete(String id, UUID world) {
+        index.remove(id, world);
         cache.removeRegion(id, world);
         chunks.retryPending();
     }
 
     private void invalidate(UUID world, int x, int y, int z) {
+        index.signs.remove(world, x, y, z);
         cache.remove(world, x, y, z);
         var level = levelFor(world);
         if (level != null && level.hasChunk(x >> 4, z >> 4)) chunks.load(world, x >> 4, z >> 4);
@@ -291,6 +314,7 @@ public final class SignService {
             if (!accepted.contains(ChunkBounds.ofChunk(x >> 4, z >> 4))) continue;
             var pos = new BlockPos(x, y, z);
             if (!level.isLoaded(pos) || !(level.getBlockEntity(pos) instanceof SignBlockEntity)) continue;
+            index.signs.put(world, x, y, z, sign.realtyRegionId(), sign.worldGuardRegionId(), sign.regionWorldId());
             cache.put(world, x, y, z, sign.realtyRegionId(), sign.worldGuardRegionId(), sign.regionWorldId());
             profiles.get(sign.realtyRegionId()).ifPresent(profile -> applySign(level, pos, profile));
         }

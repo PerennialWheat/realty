@@ -39,7 +39,7 @@ public final class PartyResolver {
     private static final Set<String> UNUSABLE = Set.of(MessageKeys.PARTY_UNKNOWN_ACCOUNT,
             MessageKeys.PARTY_ARCHIVED_ACCOUNT, MessageKeys.PARTY_TYPE_MISMATCH);
 
-    private final MinecraftServer server;
+    private final java.util.function.Function<String, UUID> playerLookup;
     private final TreasuryApi treasury;
     private final RealtyBackend backend;
     private final FirmLookup firms;
@@ -48,7 +48,12 @@ public final class PartyResolver {
     public PartyResolver(@NotNull MinecraftServer server, @Nullable TreasuryApi treasury,
                          @NotNull RealtyBackend backend, @NotNull FirmLookup firms,
                          @NotNull HoldingAccount holding) {
-        this.server = server;
+        this(name -> findPlayer(server, name), treasury, backend, firms, holding);
+    }
+
+    private PartyResolver(java.util.function.Function<String, UUID> lookup, TreasuryApi treasury,
+                          RealtyBackend backend, FirmLookup firms, HoldingAccount holding) {
+        this.playerLookup = lookup;
         this.treasury = treasury;
         this.backend = backend;
         this.firms = firms;
@@ -144,7 +149,7 @@ public final class PartyResolver {
                                       boolean includeArchived) {
         return switch (type) {
             case PLAYER -> {
-                UUID player = findPlayer(name);
+                UUID player = playerLookup.apply(name);
                 yield player != null ? Resolution.Resolved.player(player, name) : null;
             }
             case GOVERNMENT -> treasury == null ? null
@@ -166,7 +171,16 @@ public final class PartyResolver {
         return type == PartyType.SYSTEM || type == PartyType.BUSINESS && lookups.firms == null;
     }
 
-    private @Nullable UUID findPlayer(@NotNull String name) {
+    /** Capture Minecraft's player lookup on the caller thread before scheduling account queries. */
+    public java.util.function.Supplier<Resolution> prepare(PartyName name, Set<PartyType> accepted, UUID sender) {
+        String player = name instanceof PartyName.Bare bare ? bare.name()
+                : name instanceof PartyName.Typed typed && typed.type() == PartyType.PLAYER ? typed.name() : null;
+        UUID id = player != null && accepted.contains(PartyType.PLAYER) ? playerLookup.apply(player) : null;
+        var snapshot = new PartyResolver(ignored -> id, treasury, backend, firms, holding);
+        return () -> snapshot.resolve(name, accepted, sender);
+    }
+
+    private static @Nullable UUID findPlayer(MinecraftServer server, @NotNull String name) {
         ServerPlayer online = server.getPlayerList().getPlayerByName(name);
         if (online != null) {
             return online.getUUID();

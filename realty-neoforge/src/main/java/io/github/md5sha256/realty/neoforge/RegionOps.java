@@ -1,7 +1,7 @@
 package io.github.md5sha256.realty.neoforge;
 
 import io.github.md5sha256.realty.api.RealtyBackend;
-import io.github.md5sha256.realty.database.Database;
+import io.github.md5sha256.realty.Realty;
 import io.github.md5sha256.realty.database.SqlSessionWrapper;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -112,7 +112,7 @@ public final class RegionOps {
         for (ServerLevel level : levels) {
             UUID worldId = worldId(level);
             try {
-                if (backend.isRegistered(id, worldId)) {
+                if (backend == Realty.backend() && Realty.instance().signs().index().contains(id, worldId)) {
                     return new RegionRef(level, worldId, id, null);
                 }
             } catch (RuntimeException failure) {
@@ -152,39 +152,19 @@ public final class RegionOps {
         }
     }
 
-    public static void updateChildLandlords(@NotNull ServerLevel level, @NotNull String parentId,
-                                            @NotNull RealtyBackend backend, @NotNull UUID newLandlord) {
-        if (!worldGuardAvailable()) {
-            return;
-        }
-        try {
-            List<String> children = WorldGuardBridge.childRegionIds(level, parentId);
-            if (!children.isEmpty()) {
-                backend.updateSubregionLandlords(children, worldId(level), io.github.md5sha256.realty.api.Party.personal(newLandlord));
+    /** Snapshot world identifiers on the server thread and persist them on a database worker. */
+    public static void syncWorlds(Realty realty, Iterable<ServerLevel> levels) {
+        var database = realty.database();
+        if (database == null) return;
+        var worlds = new java.util.HashMap<UUID, String>();
+        for (ServerLevel level : levels) worlds.put(worldId(level), level.dimension().location().toString());
+        realty.executors().dbExec().execute(() -> {
+            if (database != realty.database()) return;
+            try (SqlSessionWrapper session = database.openSession(true)) {
+                worlds.forEach(session.realtyWorldMapper()::upsert);
+            } catch (RuntimeException failure) {
+                LOG.log(Level.WARNING, "Failed to project loaded worlds into the RealtyWorld table", failure);
             }
-        } catch (Throwable failure) {
-            LOG.log(Level.WARNING, "Could not update subregion landlords for '" + parentId + "'", failure);
-        }
-    }
-
-    /** Projects one loaded world into RealtyWorld (called on level load). */
-    public static void syncWorld(@NotNull Database database, @NotNull ServerLevel level) {
-        try (SqlSessionWrapper session = database.openSession(true)) {
-            session.realtyWorldMapper().upsert(worldId(level), level.dimension().location().toString());
-        } catch (RuntimeException failure) {
-            LOG.log(Level.WARNING, "Failed to project world " + level.dimension().location()
-                    + " into the RealtyWorld table", failure);
-        }
-    }
-
-    /** Projects loaded worlds into RealtyWorld, like the Paper WorldRegistrar does. */
-    public static void syncWorlds(@NotNull Database database, @NotNull MinecraftServer server) {
-        try (SqlSessionWrapper session = database.openSession(true)) {
-            for (ServerLevel level : server.getAllLevels()) {
-                session.realtyWorldMapper().upsert(worldId(level), level.dimension().location().toString());
-            }
-        } catch (RuntimeException failure) {
-            LOG.log(Level.WARNING, "Failed to project loaded worlds into the RealtyWorld table", failure);
-        }
+        });
     }
 }

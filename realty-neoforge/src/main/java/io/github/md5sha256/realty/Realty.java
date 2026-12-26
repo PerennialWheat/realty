@@ -33,6 +33,8 @@ import io.github.md5sha256.realty.neoforge.RealtyListeners;
 import io.github.md5sha256.realty.neoforge.RegionOps;
 import io.github.md5sha256.realty.neoforge.RegionProfileService;
 import io.github.md5sha256.realty.neoforge.SignService;
+import io.github.md5sha256.realty.neoforge.RegistryIndex;
+import io.github.md5sha256.realty.neoforge.RegionWork;
 import io.github.md5sha256.realty.neoforge.SubregionWandService;
 import io.github.md5sha256.realty.neoforge.Sweeper;
 import io.github.md5sha256.realty.neoforge.TreasuryBridge;
@@ -142,6 +144,7 @@ public class Realty {
         ExecutorService dbExec = Executors.newFixedThreadPool(4, threadFactory);
         ExecutorService networkExec = Executors.newCachedThreadPool(threadFactory);
         this.executors = new ExecutorState(mainThread, dbExec, networkExec);
+        this.regionWork = new RegionWork(this);
         this.sweeper = new Sweeper(this, logger);
         try {
             this.config = RealtyConfig.load(configDir);
@@ -172,13 +175,16 @@ public class Realty {
         RealtyConfig currentConfig = this.config;
         MariaDatabase maria = openDatabase(configDir, currentConfig);
         RealtyBackendImpl newBackend;
+        RegistryIndex index;
         try {
+            index = RegistryIndex.load(maria);
             newBackend = buildBackend(maria, currentConfig);
         } catch (Throwable failure) {
             maria.close();
             throw failure;
         }
         TreasuryBridge.reset();
+        signs.install(index);
         this.database = maria;
         this.backend = newBackend;
         this.activeDatabase = currentConfig.database();
@@ -238,7 +244,9 @@ public class Realty {
             throws IOException, SQLException {
         MariaDatabase maria = openDatabase(configDir, config);
         RealtyBackendImpl newBackend;
+        RegistryIndex index;
         try {
+            index = RegistryIndex.load(maria);
             newBackend = buildBackend(maria, config);
         } catch (Throwable failure) {
             maria.close();
@@ -246,6 +254,7 @@ public class Realty {
         }
         TreasuryBridge.reset();
         MariaDatabase oldDatabase = this.database;
+        signs.install(index);
         this.database = maria;
         this.backend = newBackend;
         this.activeDatabase = wanted;
@@ -401,6 +410,12 @@ public class Realty {
         return regionProfiles;
     }
 
+    private final RegionWork regionWork;
+
+    public RegionWork regionWork() {
+        return regionWork;
+    }
+
     public @NotNull SignService signs() {
         return signs;
     }
@@ -513,7 +528,7 @@ public class Realty {
             reresolveParties();
         }
         if (database != null) {
-            RegionOps.syncWorlds(database, server);
+            RegionOps.syncWorlds(this, server.getAllLevels());
         }
         if (config != null) {
             sweeper.start(server, config.sweepIntervalTicks());

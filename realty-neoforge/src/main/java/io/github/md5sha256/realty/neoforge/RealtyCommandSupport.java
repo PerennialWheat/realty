@@ -13,8 +13,6 @@ import io.github.md5sha256.realty.party.PartyName;
 import io.github.md5sha256.realty.party.PartyRefusal;
 import io.github.md5sha256.realty.party.PartyResolver;
 import io.github.md5sha256.realty.party.PartyType;
-import io.github.md5sha256.realty.settings.DefaultParties;
-import io.github.md5sha256.realty.settings.PartySetting;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
@@ -309,58 +307,31 @@ final class RealtyCommandSupport {
         return ref;
     }
 
-    @Nullable Party resolveParty(CommandSourceStack source, String raw, Set<PartyType> accepted) {
-        PartyResolver resolver = realty.partyResolver();
-        if (resolver == null) {
-            fail(source, MessageKeys.COMMON_ERROR, Placeholder.unparsed("error", "Party resolution is not ready yet."));
-            return null;
+    void resolveForCreation(CommandSourceStack source, String raw, Party fallback, Consumer<Party> next) {
+        resolveAsync(source, raw, PartyType.ALL, fallback, next);
+    }
+
+    void resolveAsync(CommandSourceStack source, String raw, Set<PartyType> types, Party fallback, Consumer<Party> next) {
+        if (raw == null) {
+            next.accept(fallback);
+            return;
         }
         var parsed = PartyName.parse(raw);
         if (parsed instanceof PartyRefusal refusal) {
             sendRefusal(source, refusal);
-            return null;
+            return;
         }
-        if (!(parsed instanceof PartyName name)) {
+        var resolver = realty.partyResolver();
+        var player = source.getPlayer();
+        if (!(parsed instanceof PartyName name) || resolver == null) {
             fail(source, MessageKeys.COMMON_INVALID_PARTY, Placeholder.unparsed("party", raw));
-            return null;
+            return;
         }
-        ServerPlayer player = source.getPlayer();
-        var resolution = resolver.resolve(name, accepted, player == null ? null : player.getUUID());
-        if (resolution instanceof PartyResolver.Resolution.Resolved resolved) {
-            return resolved.party();
-        }
-        if (resolution instanceof PartyRefusal refusal) {
-            sendRefusal(source, refusal);
-            return null;
-        }
-        fail(source, MessageKeys.COMMON_PARTY_UNRESOLVED, Placeholder.unparsed("party", raw));
-        return null;
-    }
-
-    @Nullable Party resolveDefaultParty(CommandSourceStack source, String role, @Nullable PartySetting setting,
-                                        String configuredFallback) {
-        DefaultParties defaults = realty.defaultParties();
-        Party fallback = switch (role) {
-            case "authority" -> defaults.freeholdAuthority();
-            case "landlord" -> defaults.leaseholdLandlord();
-            case "titleholder" -> defaults.freeholdTitleholder();
-            default -> null;
-        };
-        if (setting != null && fallback == null) {
-            if ("titleholder".equals(role) && !defaults.freeholdTitleholderUnresolved()) {
-                return null; // no default titleholder configured
-            }
-            fail(source, MessageKeys.ERROR_DEFAULT_PARTY_UNRESOLVED, Placeholder.unparsed("role", role));
-            return null;
-        }
-        if (fallback != null) {
-            return fallback;
-        }
-        if (configuredFallback != null && !configuredFallback.isBlank()) {
-            return resolveParty(source, configuredFallback, PartyType.ALL);
-        }
-        fail(source, MessageKeys.ERROR_DEFAULT_PARTY_UNRESOLVED, Placeholder.unparsed("role", role));
-        return null;
+        async(source, resolver.prepare(name, types, player == null ? null : player.getUUID()), result -> {
+            if ((player != null && player.isRemoved()) || resolver != realty.partyResolver()) return;
+            if (result instanceof PartyResolver.Resolution.Resolved resolved) next.accept(resolved.party());
+            else if (result instanceof PartyRefusal refusal) sendRefusal(source, refusal);
+        });
     }
 
     ActorContext actorFor(CommandSourceStack source, boolean bypass, RegionOps.RegionRef ref, Party... extra) {

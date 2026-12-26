@@ -298,7 +298,7 @@ public final class Sweeper {
         RealtyBackend backend = realty.backend();
         RegionOps.syncOwner(level, regionId, owner);
         if (owner != null && backend != null) {
-            RegionOps.updateChildLandlords(level, regionId, backend, owner);
+            realty.regionWork().updateChildLandlords(level, regionId, backend, io.github.md5sha256.realty.api.Party.personal(owner));
         }
     }
 }

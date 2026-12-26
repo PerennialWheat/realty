@@ -168,7 +168,7 @@ public final class RealtyListeners {
     @SubscribeEvent
     public void onLevelLoad(LevelEvent.Load event) {
         if (event.getLevel() instanceof ServerLevel level && realty.ready() && realty.database() != null) {
-            realty.executors().dbExec().execute(() -> RegionOps.syncWorld(realty.database(), level));
+            RegionOps.syncWorlds(realty, List.of(level));
         }
     }
 
