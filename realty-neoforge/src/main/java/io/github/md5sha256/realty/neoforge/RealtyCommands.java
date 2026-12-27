@@ -424,7 +424,10 @@ public final class RealtyCommands {
     // ---------------------------------------------------------------------------------------------
 
     private int info(CommandContext<CommandSourceStack> ctx, @Nullable String regionArg) {
-        CommandSourceStack source = ctx.getSource();
+        return info(ctx.getSource(), regionArg, null);
+    }
+
+    private int info(CommandSourceStack source, @Nullable String regionArg, @Nullable UUID world) {
         if (!Permissions.require(source, "realty.command.info", "view region info")) {
             return 0;
         }
@@ -433,7 +436,9 @@ public final class RealtyCommands {
             return 0;
         }
         RegionOps.RegionRef ref = sup.resolveRegion(source, regionArg, false);
-        if (ref == null) {
+        if (ref == null) return 0;
+        if (world != null && !world.equals(ref.worldId())) {
+            sup.fail(source, MessageKeys.ERROR_NO_REGION);
             return 0;
         }
         WorldGuardBridge.Domain wgMembers = ref.bounds() == null ? null : WorldGuardBridge.members(ref.level(), ref.id());
@@ -805,7 +810,14 @@ public final class RealtyCommands {
         if (!Permissions.require(ctx.getSource(), "realty.command.search", "search regions")) {
             return 0;
         }
-        sup.info(ctx.getSource(), MessageKeys.SEARCH_HELP);
+        var player = ctx.getSource().getPlayer();
+        if (player == null) {
+            sup.info(ctx.getSource(), MessageKeys.SEARCH_HELP);
+        } else {
+            new RegionSearchMenu(player, realty.config().realtyTags().tagIds().stream().sorted().toList(),
+                    (menu, filter) -> searchPage(player.createCommandSourceStack(), filter, menu),
+                    row -> info(player.createCommandSourceStack(), row.worldGuardRegionId(), row.worldId())).open();
+        }
         return 1;
     }
 
@@ -882,21 +894,40 @@ public final class RealtyCommands {
             }
         }
         int page = Math.max(1, opts.intValue("--page") == null ? 1 : opts.intValue("--page"));
-        final boolean fFreehold = includeFreehold;
-        final boolean fLeasehold = includeLeasehold;
-        final OccupancyFilter fOccupancy = occupancy;
+        return searchPage(source, new RegionSearchMenu.Filter(includeFreehold, includeLeasehold,
+                tags, excluded, minPrice, maxPrice, occupancy, page), null);
+    }
+
+    private int searchPage(CommandSourceStack source, RegionSearchMenu.Filter filter, @Nullable RegionSearchMenu menu) {
+        if (menu != null && !Permissions.require(source, "realty.command.search", "search regions")) return 0;
+        var backend = realty.backend();
+        if (backend == null) return 0;
+        var database = realty.database();
+        boolean fFreehold = filter.freehold();
+        boolean fLeasehold = filter.leasehold();
+        var tags = filter.tags();
+        var excluded = filter.excluded();
+        double minPrice = filter.min(), maxPrice = filter.max();
+        var fOccupancy = filter.occupancy();
+        int page = filter.page();
         final int limit = 10;
         final int offset = (page - 1) * limit;
         realty.executors().dbExec().execute(() -> {
-            try (SqlSessionWrapper session = realty.database().openSession(true)) {
+            try (SqlSessionWrapper session = database.openSession(true)) {
                 int total = session.searchMapper().searchCount(fFreehold, fLeasehold, false, null,
                         tags, excluded, false, minPrice, maxPrice, fOccupancy);
+                int totalPages = (total + limit - 1) / limit;
+                if (menu != null && page > totalPages) {
+                    realty.mainThread().execute(() -> {
+                        if (backend == realty.backend()) menu.results(filter, totalPages, List.of());
+                    });
+                    return;
+                }
                 if (total == 0) {
                     Component message = messages().messageFor(MessageKeys.SEARCH_NO_RESULTS);
                     realty.mainThread().execute(() -> sup.info(source, message));
                     return;
                 }
-                int totalPages = (total + limit - 1) / limit;
                 if (page > totalPages) {
                     Component message = messages().messageFor(MessageKeys.SEARCH_INVALID_PAGE,
                             Placeholder.unparsed("page", String.valueOf(page)),
@@ -906,6 +937,13 @@ public final class RealtyCommands {
                 }
                 List<SearchResultEntity> results = session.searchMapper().search(fFreehold, fLeasehold, false, null,
                         tags, excluded, false, minPrice, maxPrice, fOccupancy, SearchSort.PRICE_DESC, limit, offset);
+                if (menu != null) {
+                    realty.mainThread().execute(() -> {
+                        if (backend == realty.backend() && Permissions.has(source, "realty.command.search"))
+                            menu.results(filter, totalPages, results);
+                    });
+                    return;
+                }
                 TextComponent.Builder builder = Component.text();
                 builder.append(messages().messageFor(MessageKeys.SEARCH_HEADER,
                         Placeholder.unparsed("count", String.valueOf(total))));
@@ -933,7 +971,10 @@ public final class RealtyCommands {
                 Component message = builder.build();
                 realty.mainThread().execute(() -> sup.info(source, message));
             } catch (Throwable failure) {
-                realty.mainThread().execute(() -> sup.failError(source, MessageKeys.SEARCH_ERROR, failure));
+                realty.mainThread().execute(() -> {
+                    if (menu != null) menu.results(filter, 0, List.of());
+                    sup.failError(source, MessageKeys.SEARCH_ERROR, failure);
+                });
             }
         });
         return 1;

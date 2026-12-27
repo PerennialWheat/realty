@@ -36,8 +36,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Shared helpers for the NeoForge /realty command classes: argument tokenizing/flag parsing,
@@ -45,7 +43,6 @@ import java.util.regex.Pattern;
  */
 final class RealtyCommandSupport {
 
-    private static final Pattern DURATION_PART = Pattern.compile("(\\d+)([smhdw])");
     private static final Set<String> DEFAULT_VALUE_FLAGS = Set.of("--as", "--confirm", "--floor", "--ceiling");
 
     final Realty realty;
@@ -240,38 +237,7 @@ final class RealtyCommandSupport {
     }
 
     static long parseDurationSeconds(String raw) {
-        String text = raw.trim().toLowerCase(Locale.ROOT);
-        if (text.isEmpty()) {
-            throw new IllegalArgumentException("Duration is empty.");
-        }
-        if (text.chars().allMatch(Character::isDigit)) {
-            long seconds = Long.parseLong(text);
-            if (seconds <= 0) {
-                throw new IllegalArgumentException("Duration must be positive.");
-            }
-            return seconds;
-        }
-        Matcher matcher = DURATION_PART.matcher(text);
-        long total = 0;
-        int matched = 0;
-        while (matcher.find()) {
-            matched += matcher.group().length();
-            long value = Long.parseLong(matcher.group(1));
-            long multiplier = switch (matcher.group(2)) {
-                case "s" -> 1L;
-                case "m" -> 60L;
-                case "h" -> 3600L;
-                case "d" -> 86400L;
-                case "w" -> 604800L;
-                default -> 0L;
-            };
-            total += value * multiplier;
-        }
-        if (matched != text.length() || total <= 0) {
-            throw new IllegalArgumentException("Invalid duration '" + raw
-                    + "' (use e.g. 30d, 12h, 30m, 3600s or plain seconds).");
-        }
-        return total;
+        return RealtyInputs.parseDurationSeconds(raw);
     }
 
     // --- Resolution helpers ---

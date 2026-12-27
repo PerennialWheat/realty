@@ -88,6 +88,7 @@ dependencies {
     }
 
     // Source substitutions in the root settings keep the mod and API revisions together.
+    compileOnly("io.paradaux:hibernia-framework") { isTransitive = false }
     compileOnly("io.paradaux:treasury-api") { isTransitive = false }
     compileOnly("io.paradaux:business-api") { isTransitive = false }
     compileOnly("io.paradaux:treasury") { isTransitive = false }

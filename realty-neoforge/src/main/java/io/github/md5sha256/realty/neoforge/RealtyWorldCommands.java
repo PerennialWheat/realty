@@ -595,7 +595,10 @@ final class RealtyWorldCommands {
     }
 
     private int subregionConfirm(CommandContext<CommandSourceStack> ctx, String rawArgs) {
-        CommandSourceStack source = ctx.getSource();
+        return subregionConfirm(ctx.getSource(), rawArgs, null);
+    }
+
+    private int subregionConfirm(CommandSourceStack source, String rawArgs, SubregionMenu draft) {
         if (!Permissions.require(source, "realty.command.subregion.confirm", "create subregions")) {
             return 0;
         }
@@ -612,13 +615,26 @@ final class RealtyWorldCommands {
             sup.fail(source, MessageKeys.SUBREGION_SELECTION_INCOMPLETE);
             return 0;
         }
+        if (draft != null && !draft.current(selection)) {
+            sup.fail(source, MessageKeys.SUBREGION_SELECTION_INCOMPLETE);
+            return 0;
+        }
+        if (draft == null && rawArgs.isBlank()) {
+            var choices = realty.config().realtyTags().values().stream().filter(tag -> tagAllowed(source, tag))
+                    .map(ConfigRegionTag::tagId).sorted().toList();
+            new SubregionMenu(player, realty, selection, choices,
+                    form -> {
+                        if (subregionConfirm(player.createCommandSourceStack(), "", form) == 0) form.retry();
+                    }).open();
+            return 1;
+        }
         RealtyCommandSupport.Opts opts = RealtyCommandSupport.opts(rawArgs, Set.of("--price", "--duration",
                 "--maxrenewals", "--max-renewals", "--floor", "--ceiling", "--tags"));
-        if (opts.positional.isEmpty()) {
+        if (draft == null && opts.positional.isEmpty()) {
             sup.fail(source, MessageKeys.USAGE_SUBREGION_CONFIRM);
             return 0;
         }
-        String name = opts.positional.get(0);
+        String name = draft == null ? opts.positional.get(0) : draft.name;
         Double price = opts.doubleValue("--price");
         String durationArg = opts.value("--duration");
         Integer maxRenewals = opts.intValue("--maxrenewals");
@@ -647,6 +663,11 @@ final class RealtyWorldCommands {
                 }
             }
         }
+        if (draft != null) {
+            price = draft.rent;
+            durationArg = draft.duration;
+            maxRenewals = draft.renewals;
+        }
         double finalPrice = price != null ? price : realty.config().defaults().leaseholdPrice();
         long durationSeconds;
         try {
@@ -656,10 +677,20 @@ final class RealtyWorldCommands {
             sup.fail(source, MessageKeys.SUBREGION_CREATE_ERROR, Placeholder.unparsed("error", failure.getMessage()));
             return 0;
         }
-        int finalMaxRenewals = maxRenewals != null ? maxRenewals : realty.config().defaults().maxRenewals();
-        if (finalPrice <= 0 || durationSeconds <= 0 || finalMaxRenewals < -1) {
+        var cap = ExtensionCap.of(source);
+        int defaultRenewals = realty.config().defaults().maxRenewals();
+        if (cap instanceof ExtensionCap.AtMost(int max) && (defaultRenewals < 0 || defaultRenewals > max)) {
+            defaultRenewals = RealtyInputs.initialRenewals(cap);
+        }
+        int finalMaxRenewals = maxRenewals != null ? maxRenewals : defaultRenewals;
+        if (!Double.isFinite(finalPrice) || finalPrice <= 0 || durationSeconds <= 0 || finalMaxRenewals < -1) {
             sup.fail(source, MessageKeys.SUBREGION_CREATE_ERROR,
                     Placeholder.unparsed("error", "Price and duration must be positive; max renewals must be -1 or more."));
+            return 0;
+        }
+        var refusal = cap.refusal(realty.messages(), finalMaxRenewals);
+        if (refusal.isPresent()) {
+            sup.info(source, refusal.get());
             return 0;
         }
         if (!WorldGuardBridge.isValidId(name)) {
@@ -683,6 +714,10 @@ final class RealtyWorldCommands {
         }
         int floor = opts.intValue("--floor") != null ? opts.intValue("--floor") : selection.minPointY();
         int ceiling = opts.intValue("--ceiling") != null ? opts.intValue("--ceiling") : floor + 15;
+        if (draft != null) {
+            floor = draft.floor;
+            ceiling = draft.ceiling;
+        }
         floor = Math.max(level.getMinBuildHeight(), floor);
         ceiling = Math.min(level.getMaxBuildHeight() - 1, Math.max(floor, ceiling));
         Region region = selection.toRegion(floor, ceiling);
@@ -717,13 +752,16 @@ final class RealtyWorldCommands {
         }, results -> {
             if (backend != realty.backend() || player.isRemoved() || player.serverLevel() != level
                     || realty.subregionWand().get(playerId) != selection || !points.equals(selection.points())) return;
+            if (!Permissions.require(player.createCommandSourceStack(), "realty.command.subregion.confirm", "create subregions")) return;
             if (manager.getRegion(name) != null) {
+                if (draft != null) draft.retry();
                 sup.fail(source, MessageKeys.SUBREGION_REGION_EXISTS, Placeholder.unparsed("region", name));
                 return;
             }
             ProtectedRegion parent = null;
             Party titleHolder = null;
             boolean creatorRunsPlot = false;
+            var eligible = new java.util.ArrayList<String>();
             boolean blacklisted = false;
             for (var candidate : SubregionSelectionValidator.candidateParents(region, manager)) {
                 var data = results.get(candidate.getId());
@@ -732,13 +770,17 @@ final class RealtyWorldCommands {
                 if (data.contract() == null) continue;
                 boolean runs = RegionRights.mayManage(data.actor(), data.contract(), null,
                         WorldGuardBridge.ownership(level, candidate.getId(), player));
-                if ((bypass || runs) && (parent == null || candidate.volume() < parent.volume())) {
+                if (!bypass && !runs) continue;
+                eligible.add(candidate.getId());
+                if (draft != null && draft.parent != null && !draft.parent.equals(candidate.getId())) continue;
+                if (parent == null || candidate.volume() < parent.volume()) {
                     parent = candidate;
                     titleHolder = data.contract().titleHolderParty();
                     creatorRunsPlot = runs;
                 }
             }
             if (parent == null) {
+                if (draft != null) draft.retry();
                 if (blacklisted) {
                     sup.fail(source, MessageKeys.SUBREGION_TAG_BLACKLISTED,
                             Placeholder.unparsed("region", name), Placeholder.unparsed("tag", ""));
@@ -747,8 +789,15 @@ final class RealtyWorldCommands {
                 }
                 return;
             }
+            if (draft != null && draft.parent == null) {
+                eligible.remove(parent.getId());
+                eligible.addFirst(parent.getId());
+                draft.review(eligible, 0);
+                return;
+            }
             ProtectedRegion sibling = SubregionSelectionValidator.overlappingSibling(region, parent, manager, null);
             if (sibling != null) {
+                if (draft != null) draft.retry();
                 sup.fail(source, MessageKeys.SUBREGION_OVERLAPS_SIBLING, Placeholder.unparsed("sibling", sibling.getId()));
                 return;
             }
@@ -769,7 +818,7 @@ final class RealtyWorldCommands {
             }
             String parentId = parent.getId();
             var tags = new java.util.ArrayList<String>();
-            String tagsRaw = opts.value("--tags");
+            String tagsRaw = draft == null ? opts.value("--tags") : String.join(",", draft.tags);
             if (tagsRaw != null) {
                 for (String token : tagsRaw.split(",")) {
                     var tag = realty.config().realtyTags().get(token.trim());

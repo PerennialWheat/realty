@@ -231,12 +231,27 @@ Listen on the NeoForge game bus for these classes in `io.github.md5sha256.realty
 The adapter tests compare the action inventory with the Paper API sources. When merging
 new events, also verify the command sites, payloads and timing manually.
 
+## Player screens
+
+- Run `/realty search` for contract type, price limits, occupancy and tags. Click a tag
+  to include, exclude or clear it. Click a result for the normal region information.
+  `/realty search <text>` and `/realty search results [flags]` still return chat results.
+- Use `/realty subregion wand`, right-click corners and run `/realty subregion confirm`
+  without arguments. Enter a name, rent, lease term (e.g. `2w`), renewals, floor and
+  ceiling. Choose permitted tags and preview the two outlines with private particles.
+  Review selects the smallest eligible parent initially. Cycle it to choose a different
+  eligible plot, then click Create to commit. The named command still works.
+- Click the output paper to accept a text field. Escape discards the form and retains
+  the wand selection. Submitted values are checked again before creation. The highest
+  `realty.leasehold.extensions.<n>` grant caps renewals (zero without a grant).
+  `realty.leasehold.extensions.unlimited` permits `-1`.
+- Install with the matching Treasury build. Its bundled Hibernia Framework supplies
+  the screens to both Realty and Business. No extra client mod is required.
+
 ## Known gaps / limitations
 
-- **Native Paper dialogs/GUIs**: the Paper search dialog and multi-step subregion dialog are
-  replaced by chat results, clickable/command flags (`search results`, `subregion confirm
-  --floor/--ceiling/--tags`) and the subregion wand. Search supports text queries and every filter
-  through `SearchMapper` (contract type, tags, price range, occupancy, page).
+- **Dialog presentation** uses vanilla 1.21.1 containers. Menu labels are English. Existing
+  command output uses the message catalogue. See [player screens](#player-screens).
 - **Platform-only Paper adapters**: PlaceholderAPI expansion, CarbonChat channel, Plan analytics
   extension, Vault fallback economy and Paper's `player-notifications` plugin are Paper-only.
   NeoForge uses its own LuckPerms-backed group membership (including offline members), native
