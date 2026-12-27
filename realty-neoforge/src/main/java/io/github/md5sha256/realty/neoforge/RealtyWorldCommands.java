@@ -521,11 +521,16 @@ final class RealtyWorldCommands {
                                 Placeholder.unparsed("region", regionId),
                                 Placeholder.unparsed("size", String.valueOf(bytes.length)));
                     } else {
-                        sup.fail(source, MessageKeys.SCHEMATIC_NOT_REGISTERED, Placeholder.unparsed("region", regionId));
+                        sup.fail(source, MessageKeys.SCHEMATIC_ABORTED,
+                                Placeholder.unparsed("region", regionId),
+                                Placeholder.unparsed("reason", "Region registration changed during capture"));
                     }
                 });
             } catch (Throwable failure) {
-                realty.mainThread().execute(() -> sup.failError(source, MessageKeys.SCHEMATIC_FAILED, failure));
+                realty.logger().log(java.util.logging.Level.WARNING, "Failed to capture schematic for " + regionId, failure);
+                realty.mainThread().execute(() -> sup.fail(source, MessageKeys.SCHEMATIC_FAILED,
+                        Placeholder.unparsed("region", regionId),
+                        Placeholder.unparsed("error", RealtyCommandSupport.rootMessage(failure))));
             } finally {
                 realty.captureRegistry().finish(regionId, worldId);
             }
