@@ -29,7 +29,6 @@ import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import io.github.md5sha256.realty.command.util.SetRouting;
 import io.github.md5sha256.realty.command.util.SubregionSelectionValidator;
 import io.github.md5sha256.realty.database.entity.FreeholdContractEntity;
-import io.github.md5sha256.realty.database.entity.GroupMapping;
 import io.github.md5sha256.realty.database.entity.LeaseholdContractEntity;
 import io.github.md5sha256.realty.database.entity.LeaseholdModificationView;
 import io.github.md5sha256.realty.database.entity.PlotAccessEntity;
@@ -1835,33 +1834,7 @@ final class RealtyAdminCommands {
                         return;
                     }
                     long oldVolume = SubregionSelectionValidator.blockVolume(oldRegion);
-                    if (sup.cancelled(source, ref, new RegionActionEvent.Redefine(WorldGuardBridge.bounds(replacement)))) return;
-                    WorldGuardBridge.RenameResult wg = WorldGuardBridge.redefine(ref.level(), ref.id(), replacement);
-                    if (!wg.ok()) {
-                        sup.fail(source, MessageKeys.REDEFINE_UNSUPPORTED_REGION, Placeholder.unparsed("region", ref.id()));
-                        return;
-                    }
-                    boolean captureRemoved;
-                    try {
-                        captureRemoved = backend.deleteSchematic(ref.id(), ref.worldId());
-                    } catch (RuntimeException failure) {
-                        captureRemoved = false;
-                    }
-                    realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                    realty.events().fire(new RealtyEvents.RegionRedefined(ref, oldVolume, volume, captureRemoved,
-                            occupantId, playerId));
-                    sup.info(source, MessageKeys.REDEFINE_SUCCESS,
-                            Placeholder.unparsed("region", ref.id()),
-                            Placeholder.unparsed("old-volume", String.valueOf(oldVolume)),
-                            Placeholder.unparsed("new-volume", String.valueOf(volume)));
-                    if (captureRemoved) {
-                        sup.info(source, MessageKeys.REDEFINE_CAPTURE_REMOVED, Placeholder.unparsed("region", ref.id()));
-                    }
-                    if (wg.saveError() != null) {
-                        sup.fail(source, MessageKeys.REDEFINE_WORLDGUARD_SAVE_ERROR,
-                                Placeholder.unparsed("region", ref.id()),
-                                Placeholder.unparsed("error", wg.saveError()));
-                    }
+                    sup.redefine(source, backend, ref, replacement, oldVolume, volume, occupantId, playerId);
                 });
             } catch (Throwable failure) {
                 realty.mainThread().execute(() -> sup.failError(source, MessageKeys.REDEFINE_ERROR, failure));
@@ -1922,27 +1895,36 @@ final class RealtyAdminCommands {
                         Placeholder.unparsed("error", "The group's account must be a Treasury account."));
                 return;
             }
-            sup.async(source, () -> backend.mapGroup(groupName, account), result -> {
+            record Reply(String name, String account, Integer moving) {}
+            sup.async(source, () -> {
+                var result = backend.mapGroup(groupName, account);
+                Party.Group group = switch (result) {
+                    case RealtyBackend.MapGroupResult.Created created -> created.group();
+                    case RealtyBackend.MapGroupResult.Changed changed -> changed.current();
+                    case RealtyBackend.MapGroupResult.NoChange noChange -> noChange.group();
+                    case RealtyBackend.MapGroupResult.MoneyMoving moving -> moving.group();
+                };
+                if (result instanceof RealtyBackend.MapGroupResult.MoneyMoving moving) {
+                    return new Reply(group.groupName(), realty.partyNames().accountName(group.accountId()), moving.count());
+                }
+                return new Reply(group.groupName(), groupAccount(group), null);
+            }, reply -> {
                 if (backend != realty.backend()) return;
-                switch (result) {
-                    case RealtyBackend.MapGroupResult.Created created -> groupMapped(source, created.group());
-                    case RealtyBackend.MapGroupResult.Changed changed -> groupMapped(source, changed.current());
-                    case RealtyBackend.MapGroupResult.NoChange noChange -> groupMapped(source, noChange.group());
-                    case RealtyBackend.MapGroupResult.MoneyMoving moving -> sup.fail(source, MessageKeys.GROUP_MONEY_MOVING,
-                            Placeholder.unparsed("group", moving.group().groupName()),
-                            Placeholder.unparsed("account", realty.partyNames().accountName(moving.group().accountId())),
-                            Placeholder.unparsed("count", String.valueOf(moving.count())));
+                var groupLabel = Placeholder.unparsed("group", reply.name());
+                var accountLabel = Placeholder.unparsed("account", reply.account());
+                if (reply.moving() == null) {
+                    sup.info(source, MessageKeys.GROUP_MAPPED, groupLabel, accountLabel);
+                } else {
+                    sup.fail(source, MessageKeys.GROUP_MONEY_MOVING, groupLabel, accountLabel,
+                            Placeholder.unparsed("count", String.valueOf(reply.moving())));
                 }
             });
         });
         return 1;
     }
 
-    private void groupMapped(CommandSourceStack source, Party.Group group) {
-        sup.info(source, MessageKeys.GROUP_MAPPED,
-                Placeholder.unparsed("group", group.groupName()),
-                Placeholder.unparsed("account", realty.partyNames().display(
-                        Party.account(group.accountId(), group.accountKind()))));
+    private String groupAccount(Party.Group group) {
+        return realty.partyNames().display(Party.account(group.accountId(), group.accountKind()));
     }
 
     private int groupUnmap(CommandContext<CommandSourceStack> ctx) {
@@ -1982,18 +1964,20 @@ final class RealtyAdminCommands {
         if (backend == null) {
             return 0;
         }
-        sup.async(source, backend::listGroupMappings, mappings -> {
+        record Row(String name, String account, int contracts) {}
+        sup.async(source, () -> backend.listGroupMappings().stream()
+                .map(m -> new Row(m.group().groupName(), groupAccount(m.group()), m.contractCount()))
+                .toList(), mappings -> {
             if (backend != realty.backend()) return;
             if (mappings.isEmpty()) {
                 sup.info(source, MessageKeys.GROUP_LIST_EMPTY);
                 return;
             }
-            for (GroupMapping mapping : mappings) {
+            for (Row mapping : mappings) {
                 sup.info(source, MessageKeys.GROUP_LIST_ENTRY,
-                        Placeholder.unparsed("group", mapping.group().groupName()),
-                        Placeholder.unparsed("account", realty.partyNames().display(
-                                Party.account(mapping.group().accountId(), mapping.group().accountKind()))),
-                        Placeholder.unparsed("contracts", String.valueOf(mapping.contractCount())));
+                        Placeholder.unparsed("group", mapping.name()),
+                        Placeholder.unparsed("account", mapping.account()),
+                        Placeholder.unparsed("contracts", String.valueOf(mapping.contracts())));
             }
         });
         return 1;

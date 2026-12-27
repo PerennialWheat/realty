@@ -14,7 +14,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class CaptureRegistry {
 
-    private final Map<Key, TickSlicedCopy> inFlight = new ConcurrentHashMap<>();
+    private final Map<Key, Runnable> inFlight = new ConcurrentHashMap<>();
 
     /**
      * Claims the region for {@code copy}.
@@ -25,7 +25,12 @@ public final class CaptureRegistry {
     public boolean begin(@NotNull String worldGuardRegionId,
                          @NotNull UUID worldId,
                          @NotNull TickSlicedCopy copy) {
-        return this.inFlight.putIfAbsent(new Key(worldGuardRegionId, worldId), copy) == null;
+        return this.inFlight.putIfAbsent(new Key(worldGuardRegionId, worldId), copy::cancel) == null;
+    }
+
+    /** Exclude captures until deletion of the old preview completes, including forced captures. */
+    public boolean beginRedraw(@NotNull String regionId, @NotNull UUID worldId) {
+        return inFlight.putIfAbsent(new Key(regionId, worldId), () -> {}) == null;
     }
 
     public void finish(@NotNull String worldGuardRegionId, @NotNull UUID worldId) {
@@ -44,7 +49,7 @@ public final class CaptureRegistry {
      * would deliver a partial clipboard into a closing database.
      */
     public void cancelAll() {
-        this.inFlight.values().forEach(TickSlicedCopy::cancel);
+        this.inFlight.values().forEach(Runnable::run);
         this.inFlight.clear();
     }
 

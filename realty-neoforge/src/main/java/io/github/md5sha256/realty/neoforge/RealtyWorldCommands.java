@@ -1114,32 +1114,7 @@ final class RealtyWorldCommands {
                 }
                 realty.mainThread().execute(() -> {
                     long oldVolume = (long) (ref.bounds().maxX() - ref.bounds().minX() + 1) * (ref.bounds().maxY() - ref.bounds().minY() + 1) * (ref.bounds().maxZ() - ref.bounds().minZ() + 1);
-                    if (sup.cancelled(source, ref, new RegionActionEvent.Redefine(WorldGuardBridge.bounds(replacement)))) return;
-                    WorldGuardBridge.RenameResult wg = WorldGuardBridge.redefine(level, ref.id(), replacement);
-                    if (!wg.ok()) {
-                        sup.fail(source, MessageKeys.REDEFINE_UNSUPPORTED_REGION, Placeholder.unparsed("region", ref.id()));
-                        return;
-                    }
-                    boolean captureRemoved;
-                    try {
-                        captureRemoved = backend.deleteSchematic(ref.id(), ref.worldId());
-                    } catch (RuntimeException failure) {
-                        captureRemoved = false;
-                    }
-                    realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                    realty.events().fire(new RealtyEvents.RegionRedefined(ref, oldVolume, volume, captureRemoved,
-                            occupantId, playerId));
-                    sup.info(source, MessageKeys.REDEFINE_SUCCESS,
-                            Placeholder.unparsed("region", ref.id()),
-                            Placeholder.unparsed("old-volume", String.valueOf(oldVolume)),
-                            Placeholder.unparsed("new-volume", String.valueOf(volume)));
-                    if (captureRemoved) {
-                        sup.info(source, MessageKeys.REDEFINE_CAPTURE_REMOVED, Placeholder.unparsed("region", ref.id()));
-                    }
-                    if (wg.saveError() != null) {
-                        sup.fail(source, MessageKeys.REDEFINE_WORLDGUARD_SAVE_ERROR,
-                                Placeholder.unparsed("region", ref.id()), Placeholder.unparsed("error", wg.saveError()));
-                    }
+                    sup.redefine(source, backend, ref, replacement, oldVolume, volume, occupantId, playerId);
                 });
             } catch (Throwable failure) {
                 realty.mainThread().execute(() -> sup.failError(source, MessageKeys.REDEFINE_ERROR, failure));

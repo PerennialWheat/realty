@@ -1,5 +1,7 @@
 package io.github.md5sha256.realty.neoforge;
 
+import com.sk89q.worldguard.protection.regions.ProtectedRegion;
+import io.github.md5sha256.realty.event.RealtyEvents;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
@@ -383,6 +385,57 @@ final class RealtyCommandSupport {
                 realty.mainThread().execute(() -> failError(source, MessageKeys.COMMON_ERROR, failure));
             }
         });
+    }
+
+    /** Both administrative and tenant redraws must exclude captures until the old preview is gone. */
+    void redefine(CommandSourceStack source, RealtyBackend backend, RegionOps.RegionRef ref,
+                  ProtectedRegion replacement, long oldVolume, long volume, UUID occupantId, UUID playerId) {
+        if (backend != realty.backend()) return;
+        var captures = realty.captureRegistry();
+        if (!captures.beginRedraw(ref.id(), ref.worldId())) {
+            fail(source, MessageKeys.REDEFINE_CAPTURE_RUNNING, Placeholder.unparsed("region", ref.id()));
+            return;
+        }
+        boolean submitted = false;
+        try {
+            if (cancelled(source, ref, new RegionActionEvent.Redefine(WorldGuardBridge.bounds(replacement)))) return;
+            var wg = WorldGuardBridge.redefine(ref.level(), ref.id(), replacement);
+            if (!wg.ok()) {
+                fail(source, MessageKeys.REDEFINE_UNSUPPORTED_REGION, Placeholder.unparsed("region", ref.id()));
+                return;
+            }
+            realty.executors().dbExec().execute(() -> {
+                boolean removed = false;
+                try {
+                    removed = backend.deleteSchematic(ref.id(), ref.worldId());
+                } catch (RuntimeException failure) {
+                    realty.logger().log(java.util.logging.Level.WARNING,
+                            "Could not clear schematic after redrawing " + ref.id(), failure);
+                }
+                boolean captureRemoved = removed;
+                realty.mainThread().execute(() -> {
+                    captures.finish(ref.id(), ref.worldId());
+                    if (backend != realty.backend()) return;
+                    realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                    realty.events().fire(new RealtyEvents.RegionRedefined(ref, oldVolume, volume, captureRemoved,
+                            occupantId, playerId));
+                    info(source, MessageKeys.REDEFINE_SUCCESS,
+                            Placeholder.unparsed("region", ref.id()),
+                            Placeholder.unparsed("old-volume", String.valueOf(oldVolume)),
+                            Placeholder.unparsed("new-volume", String.valueOf(volume)));
+                    if (captureRemoved) {
+                        info(source, MessageKeys.REDEFINE_CAPTURE_REMOVED, Placeholder.unparsed("region", ref.id()));
+                    }
+                    if (wg.saveError() != null) {
+                        fail(source, MessageKeys.REDEFINE_WORLDGUARD_SAVE_ERROR,
+                                Placeholder.unparsed("region", ref.id()), Placeholder.unparsed("error", wg.saveError()));
+                    }
+                });
+            });
+            submitted = true;
+        } finally {
+            if (!submitted) captures.finish(ref.id(), ref.worldId());
+        }
     }
 
     static String fmt(double amount) {
