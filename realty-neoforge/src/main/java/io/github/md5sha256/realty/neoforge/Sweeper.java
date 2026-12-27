@@ -154,11 +154,12 @@ public final class Sweeper {
                         ? backend.finalizeBidPurchase(pending.regionId(), pending.worldId(), pending.buyer())
                         : backend.finalizeOfferPurchase(pending.regionId(), pending.worldId(), pending.buyer());
                 if (applied) {
+                    realty.plotAccess().clear(backend, pending.regionId(), pending.worldId());
                     logger.info("Finished pending " + pending.kind().name().toLowerCase() + " sale of region '"
                             + pending.regionId() + "' to " + names.display(pending.buyer()) + ".");
                     realty.mainThread().execute(() -> {
-                        applyOwner(server, pending.worldId(), pending.regionId(),
-                                Party.playerUuidOf(pending.buyer()).orElse(pending.placedBy()));
+                        applyOwner(server, backend, pending.worldId(), pending.regionId(),
+                                pending.buyer());
                         events.fire(new RealtyEvents.OwnershipTransferred(
                                 regionRef(server, pending.worldId(), pending.regionId()), pending.buyer(),
                                 pending.placedBy(), pending.titleHolder(), pending.kind().name().toLowerCase()));
@@ -182,10 +183,11 @@ public final class Sweeper {
         }
 
         for (RealtyBackend.ExpiredLeasehold expired : backend.clearExpiredLeaseholds()) {
+            realty.plotAccess().clear(backend, expired.worldGuardRegionId(), expired.worldId());
             logger.info("Leasehold for region '" + expired.worldGuardRegionId() + "' held by "
                     + names.playerName(expired.tenantId()) + " expired.");
             realty.mainThread().execute(() -> {
-                applyOwner(server, expired.worldId(), expired.worldGuardRegionId(), null);
+                applyOwner(server, backend, expired.worldId(), expired.worldGuardRegionId(), null);
                 RegionOps.RegionRef region = regionRef(server, expired.worldId(), expired.worldGuardRegionId());
                 events.fire(new RealtyEvents.LeaseExpired(expired.worldGuardRegionId(), expired.worldId(),
                         Party.personal(expired.tenantId()), expired.landlord(), expired.worldGuardRegionId()));
@@ -193,6 +195,7 @@ public final class Sweeper {
             });
         }
         for (RealtyBackend.TerminatedLeasehold terminated : backend.clearTerminatedLeaseholds()) {
+            realty.plotAccess().clear(backend, terminated.worldGuardRegionId(), terminated.worldId());
             double refund = terminated.refund();
             if (refund > 0) {
                 PaymentResult result = economy.transfer(terminated.landlord(), Party.personal(terminated.tenantId()),
@@ -205,7 +208,7 @@ public final class Sweeper {
                 }
             }
             realty.mainThread().execute(() -> {
-                applyOwner(server, terminated.worldId(), terminated.worldGuardRegionId(), null);
+                applyOwner(server, backend, terminated.worldId(), terminated.worldGuardRegionId(), null);
                 RegionOps.RegionRef region = regionRef(server, terminated.worldId(), terminated.worldGuardRegionId());
                 events.fire(new RealtyEvents.LeaseTerminated(terminated.worldGuardRegionId(), terminated.worldId(),
                         Party.personal(terminated.tenantId()), terminated.landlord(), refund,
@@ -286,8 +289,8 @@ public final class Sweeper {
         return new RegionOps.RegionRef(level, worldId, regionId, bounds);
     }
 
-    private void applyOwner(@NotNull MinecraftServer server, @NotNull UUID worldId, @NotNull String regionId,
-                            @Nullable UUID owner) {
+    private void applyOwner(@NotNull MinecraftServer server, RealtyBackend backend, UUID worldId, String regionId,
+                            @Nullable Party owner) {
         if (!RegionOps.worldGuardAvailable()) {
             return;
         }
@@ -295,10 +298,6 @@ public final class Sweeper {
         if (level == null) {
             return;
         }
-        RealtyBackend backend = realty.backend();
-        RegionOps.syncOwner(level, regionId, owner);
-        if (owner != null && backend != null) {
-            realty.regionWork().updateChildLandlords(level, regionId, backend, io.github.md5sha256.realty.api.Party.personal(owner));
-        }
+        realty.regionWork().applyTitle(level, regionId, backend, owner);
     }
 }

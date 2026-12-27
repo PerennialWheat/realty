@@ -41,19 +41,16 @@ import io.github.md5sha256.realty.party.PartyName;
 import io.github.md5sha256.realty.party.PartyRefusal;
 import io.github.md5sha256.realty.party.PartyResolver;
 import io.github.md5sha256.realty.party.PartyType;
-import io.paradaux.treasury.api.TreasuryApi;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
-import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -388,14 +385,19 @@ final class RealtyAdminCommands {
             }
             if (PartyName.same(entry.roleName(), name.role()) && name.name().fits(account, shown)) {
                 boolean removed = backend.removePlotAccess(regionId, worldId, account, entry.roleName());
-                realty.mainThread().execute(() -> {
-                    if (!removed) {
-                        sup.fail(source, MessageKeys.REMOVE_NOT_FOUND,
+                if (!removed) {
+                    realty.mainThread().execute(() -> sup.fail(source, MessageKeys.REMOVE_NOT_FOUND,
+                            Placeholder.unparsed("target", name.name().shown()),
+                            Placeholder.unparsed("region", regionId)));
+                    return;
+                }
+                realty.plotAccess().afterRemoval(regionId, worldId).whenCompleteAsync((report, failure) -> {
+                    if (failure != null || report.checked() == 0 || !report.problems().isEmpty()) {
+                        sup.info(source, MessageKeys.REMOVE_UNCONFIRMED,
                                 Placeholder.unparsed("target", name.name().shown()),
                                 Placeholder.unparsed("region", regionId));
                         return;
                     }
-                    realty.plotAccess().syncRegion(regionId, worldId);
                     if (!entry.roleName().isEmpty()) {
                         sup.info(source, MessageKeys.REMOVE_SUCCESS_ROLE,
                                 Placeholder.unparsed("firm", shown),
@@ -408,7 +410,7 @@ final class RealtyAdminCommands {
                         sup.info(source, MessageKeys.REMOVE_SUCCESS_GOVERNMENT,
                                 Placeholder.unparsed("account", shown), Placeholder.unparsed("region", regionId));
                     }
-                });
+                }, realty.mainThread());
                 return;
             }
         }
@@ -448,6 +450,15 @@ final class RealtyAdminCommands {
             realty.mainThread().execute(() -> sup.fail(source, MessageKeys.REMOVE_NOT_FOUND,
                     Placeholder.unparsed("target", name.name().shown()), Placeholder.unparsed("region", regionId)));
             return;
+        }
+        for (PlotAccessEntity entry : state.entries()) {
+            var members = realty.plotAccess().people(entry, new java.util.HashSet<>());
+            if (members.isPresent() && members.get().contains(finalTarget)) {
+                String via = "#" + entry.accountId() + (entry.roleName().isEmpty() ? "" : " " + entry.roleName());
+                realty.mainThread().execute(() -> sup.fail(source, MessageKeys.REMOVE_HELD_THROUGH_ENTRY,
+                        Placeholder.unparsed("player", name.name().shown()), Placeholder.unparsed("entry", via)));
+                return;
+            }
         }
         boolean recorded = state.recorded().contains(finalTarget);
         boolean member = memberPlayers.contains(finalTarget);
@@ -796,6 +807,19 @@ final class RealtyAdminCommands {
         }
     }
 
+    private <T> void changeHolder(CommandSourceStack source, RegionOps.RegionRef ref, RealtyBackend backend,
+                                  java.util.function.Supplier<T> mutation, Class<? extends T> success,
+                                  java.util.function.Consumer<T> reply) {
+        realty.regionWork().submit(ref, backend, () -> {
+            T result = mutation.get();
+            if (success.isInstance(result)) realty.plotAccess().clear(backend, ref.id(), ref.worldId());
+            return result;
+        }, (result, failure) -> {
+            if (failure != null) sup.failError(source, MessageKeys.COMMON_ERROR, failure);
+            else reply.accept(result);
+        });
+    }
+
     private int setLandlord(CommandContext<CommandSourceStack> ctx, String rawArgs) {
         CommandSourceStack source = ctx.getSource();
         if (!Permissions.require(source, "realty.command.set.landlord", "set lease landlords")) {
@@ -825,33 +849,38 @@ final class RealtyAdminCommands {
                             sup.fail(source, MessageKeys.SET_RENTED_NEEDS_NOW, Placeholder.unparsed("region", ref.id()));
                             return;
                         }
-                        RealtyBackend.SetLandlordResult result = backend.setLandlord(ref.id(), ref.worldId(), newLandlord,
-                                routed.actor(), routed.vacantOnly());
-                        switch (result) {
-                            case RealtyBackend.SetLandlordResult.Success success -> {
-                                realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                                sup.info(source, MessageKeys.SET_LANDLORD_SUCCESS,
-                                        Placeholder.unparsed("landlord", realty.partyNames().display(newLandlord)),
-                                        Placeholder.unparsed("region", ref.id()));
-                            }
-                            case RealtyBackend.SetLandlordResult.NoLeaseholdContract ignored ->
-                                    sup.fail(source, MessageKeys.SET_LANDLORD_NO_LEASEHOLD_CONTRACT,
-                                            Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetLandlordResult.Occupied ignored ->
-                                    sup.fail(source, MessageKeys.SET_JUST_RENTED, Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetLandlordResult.NoChange ignored ->
-                                    sup.fail(source, MessageKeys.SET_LANDLORD_ALREADY_LANDLORD,
+                        changeHolder(source, ref, backend, () ->
+                                backend.setLandlord(ref.id(), ref.worldId(), newLandlord,
+                                        routed.actor(), routed.vacantOnly()),
+                                RealtyBackend.SetLandlordResult.Success.class, result -> {
+                            boolean vacant = routed.lease() != null && routed.lease().tenantId() == null;
+                            switch (result) {
+                                case RealtyBackend.SetLandlordResult.Success success -> {
+                                    if (vacant && ref.bounds() != null) RegionOps.syncOwner(ref.level(), ref.id(), null);
+                                    realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                                    sup.info(source, MessageKeys.SET_LANDLORD_SUCCESS,
                                             Placeholder.unparsed("landlord", realty.partyNames().display(newLandlord)),
                                             Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetLandlordResult.UpdateFailed ignored ->
-                                    sup.fail(source, MessageKeys.SET_LANDLORD_UPDATE_FAILED, Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetLandlordResult.NotAllowedToReassign current ->
-                                    sup.fail(source, MessageKeys.PARTY_NOT_ALLOWED_TO_REASSIGN,
-                                            Placeholder.unparsed("name", realty.partyNames().display(current.current())));
-                            case RealtyBackend.SetLandlordResult.NotAllowedToAssign ignored ->
-                                    sup.fail(source, MessageKeys.PARTY_NOT_ALLOWED_TO_ASSIGN,
-                                            Placeholder.unparsed("name", realty.partyNames().display(newLandlord)));
-                        }
+                                }
+                                case RealtyBackend.SetLandlordResult.NoLeaseholdContract ignored ->
+                                        sup.fail(source, MessageKeys.SET_LANDLORD_NO_LEASEHOLD_CONTRACT,
+                                                Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetLandlordResult.Occupied ignored ->
+                                        sup.fail(source, MessageKeys.SET_JUST_RENTED, Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetLandlordResult.NoChange ignored ->
+                                        sup.fail(source, MessageKeys.SET_LANDLORD_ALREADY_LANDLORD,
+                                                Placeholder.unparsed("landlord", realty.partyNames().display(newLandlord)),
+                                                Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetLandlordResult.UpdateFailed ignored ->
+                                        sup.fail(source, MessageKeys.SET_LANDLORD_UPDATE_FAILED, Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetLandlordResult.NotAllowedToReassign current ->
+                                        sup.fail(source, MessageKeys.PARTY_NOT_ALLOWED_TO_REASSIGN,
+                                                Placeholder.unparsed("name", realty.partyNames().display(current.current())));
+                                case RealtyBackend.SetLandlordResult.NotAllowedToAssign ignored ->
+                                        sup.fail(source, MessageKeys.PARTY_NOT_ALLOWED_TO_ASSIGN,
+                                                Placeholder.unparsed("name", realty.partyNames().display(newLandlord)));
+                            }
+                        });
                     });
         });
         return 1;
@@ -894,37 +923,37 @@ final class RealtyAdminCommands {
                             sup.fail(source, MessageKeys.SET_RENTED_NEEDS_NOW, Placeholder.unparsed("region", ref.id()));
                             return;
                         }
-                        RealtyBackend.SetTitleHolderResult result = backend.setTitleHolder(ref.id(), ref.worldId(),
-                                finalHolder, routed.actor());
-                        switch (result) {
-                            case RealtyBackend.SetTitleHolderResult.Success success -> {
-                                if (ref.bounds() != null) {
-                                    applyTitleOwners(ref.level(), ref.id(), finalHolder);
-                                    if (finalHolder != null) {
-                                        realty.regionWork().updateChildLandlords(ref.level(), ref.id(), backend, finalHolder);
+                        changeHolder(source, ref, backend, () ->
+                                backend.setTitleHolder(ref.id(), ref.worldId(),
+                                        finalHolder, routed.actor()),
+                                RealtyBackend.SetTitleHolderResult.Success.class, result -> {
+                            switch (result) {
+                                case RealtyBackend.SetTitleHolderResult.Success success -> {
+                                    if (ref.bounds() != null) {
+                                        realty.regionWork().applyTitle(ref.level(), ref.id(), backend, finalHolder);
                                     }
+                                    realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                                    sup.info(source, MessageKeys.SET_TITLEHOLDER_SUCCESS,
+                                            Placeholder.unparsed("region", ref.id()),
+                                            Placeholder.unparsed("titleholder", finalHolder == null ? "none"
+                                                    : realty.partyNames().display(finalHolder)));
                                 }
-                                realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                                sup.info(source, MessageKeys.SET_TITLEHOLDER_SUCCESS,
-                                        Placeholder.unparsed("region", ref.id()),
-                                        Placeholder.unparsed("titleholder", finalHolder == null ? "none"
-                                                : realty.partyNames().display(finalHolder)));
+                                case RealtyBackend.SetTitleHolderResult.NoFreeholdContract ignored ->
+                                        sup.fail(source, MessageKeys.SET_TITLEHOLDER_NO_FREEHOLD_CONTRACT,
+                                                Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetTitleHolderResult.NotAuthorized ignored ->
+                                        sup.fail(source, MessageKeys.SET_NO_PERMISSION, Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetTitleHolderResult.NoChange ignored ->
+                                        sup.fail(source, MessageKeys.SET_TITLEHOLDER_ALREADY_TITLEHOLDER,
+                                                Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetTitleHolderResult.SaleInPayment ignored ->
+                                        sup.fail(source, MessageKeys.SET_TITLEHOLDER_SALE_IN_PAYMENT,
+                                                Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetTitleHolderResult.UpdateFailed ignored ->
+                                        sup.fail(source, MessageKeys.SET_TITLEHOLDER_UPDATE_FAILED,
+                                                Placeholder.unparsed("region", ref.id()));
                             }
-                            case RealtyBackend.SetTitleHolderResult.NoFreeholdContract ignored ->
-                                    sup.fail(source, MessageKeys.SET_TITLEHOLDER_NO_FREEHOLD_CONTRACT,
-                                            Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetTitleHolderResult.NotAuthorized ignored ->
-                                    sup.fail(source, MessageKeys.SET_NO_PERMISSION, Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetTitleHolderResult.NoChange ignored ->
-                                    sup.fail(source, MessageKeys.SET_TITLEHOLDER_ALREADY_TITLEHOLDER,
-                                            Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetTitleHolderResult.SaleInPayment ignored ->
-                                    sup.fail(source, MessageKeys.SET_TITLEHOLDER_SALE_IN_PAYMENT,
-                                            Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetTitleHolderResult.UpdateFailed ignored ->
-                                    sup.fail(source, MessageKeys.SET_TITLEHOLDER_UPDATE_FAILED,
-                                            Placeholder.unparsed("region", ref.id()));
-                        }
+                        });
                     });
         });
         return 1;
@@ -961,32 +990,35 @@ final class RealtyAdminCommands {
                             sup.fail(source, MessageKeys.SET_RENTED_NEEDS_NOW, Placeholder.unparsed("region", ref.id()));
                             return;
                         }
-                        RealtyBackend.SetTenantResult result = backend.setTenant(ref.id(), ref.worldId(), finalTenantId,
-                                routed.actor(), routed.vacantOnly());
-                        switch (result) {
-                            case RealtyBackend.SetTenantResult.Success success -> {
-                                if (ref.bounds() != null) {
-                                    RegionOps.syncOwner(ref.level(), ref.id(), finalTenantId);
+                        changeHolder(source, ref, backend, () ->
+                                backend.setTenant(ref.id(), ref.worldId(), finalTenantId,
+                                        routed.actor(), routed.vacantOnly()),
+                                RealtyBackend.SetTenantResult.Success.class, result -> {
+                            switch (result) {
+                                case RealtyBackend.SetTenantResult.Success success -> {
+                                    if (ref.bounds() != null) {
+                                        RegionOps.syncOwner(ref.level(), ref.id(), finalTenantId);
+                                    }
+                                    realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                                    sup.info(source, MessageKeys.SET_TENANT_SUCCESS,
+                                            Placeholder.unparsed("region", ref.id()),
+                                            Placeholder.unparsed("tenant", finalTenantId == null ? "none"
+                                                    : realty.partyNames().playerName(finalTenantId)));
                                 }
-                                realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                                sup.info(source, MessageKeys.SET_TENANT_SUCCESS,
-                                        Placeholder.unparsed("region", ref.id()),
-                                        Placeholder.unparsed("tenant", finalTenantId == null ? "none"
-                                                : realty.partyNames().playerName(finalTenantId)));
+                                case RealtyBackend.SetTenantResult.NoLeaseholdContract ignored ->
+                                        sup.fail(source, MessageKeys.SET_TENANT_NO_LEASEHOLD_CONTRACT,
+                                                Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetTenantResult.NotAuthorized ignored ->
+                                        sup.fail(source, MessageKeys.SET_NOT_LANDLORD, Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetTenantResult.Occupied ignored ->
+                                        sup.fail(source, MessageKeys.SET_JUST_RENTED, Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetTenantResult.NoChange ignored ->
+                                        sup.fail(source, MessageKeys.SET_TENANT_ALREADY_TENANT,
+                                                Placeholder.unparsed("region", ref.id()));
+                                case RealtyBackend.SetTenantResult.UpdateFailed ignored ->
+                                        sup.fail(source, MessageKeys.SET_TENANT_UPDATE_FAILED, Placeholder.unparsed("region", ref.id()));
                             }
-                            case RealtyBackend.SetTenantResult.NoLeaseholdContract ignored ->
-                                    sup.fail(source, MessageKeys.SET_TENANT_NO_LEASEHOLD_CONTRACT,
-                                            Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetTenantResult.NotAuthorized ignored ->
-                                    sup.fail(source, MessageKeys.SET_NOT_LANDLORD, Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetTenantResult.Occupied ignored ->
-                                    sup.fail(source, MessageKeys.SET_JUST_RENTED, Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetTenantResult.NoChange ignored ->
-                                    sup.fail(source, MessageKeys.SET_TENANT_ALREADY_TENANT,
-                                            Placeholder.unparsed("region", ref.id()));
-                            case RealtyBackend.SetTenantResult.UpdateFailed ignored ->
-                                    sup.fail(source, MessageKeys.SET_TENANT_UPDATE_FAILED, Placeholder.unparsed("region", ref.id()));
-                        }
+                        });
                     });
         });
         return 1;
@@ -1089,27 +1121,30 @@ final class RealtyAdminCommands {
                 (routed, regionId) -> sup.fail(source, MessageKeys.UNSET_NO_PERMISSION, Placeholder.unparsed("region", regionId)),
                 routed -> {
                     RealtyBackend backend = realty.backend();
-                    RealtyBackend.SetTitleHolderResult result = backend.setTitleHolder(ref.id(), ref.worldId(),
-                            (Party) null, routed.actor());
-                    switch (result) {
-                        case RealtyBackend.SetTitleHolderResult.Success ignored -> {
-                            if (ref.bounds() != null) {
-                                applyTitleOwners(ref.level(), ref.id(), null);
+                    changeHolder(source, ref, backend, () ->
+                            backend.setTitleHolder(ref.id(), ref.worldId(),
+                                    (Party) null, routed.actor()),
+                            RealtyBackend.SetTitleHolderResult.Success.class, result -> {
+                        switch (result) {
+                            case RealtyBackend.SetTitleHolderResult.Success ignored -> {
+                                if (ref.bounds() != null) {
+                                    realty.regionWork().applyTitle(ref.level(), ref.id(), backend, null);
+                                }
+                                realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                                sup.info(source, MessageKeys.UNSET_TITLEHOLDER_SUCCESS, Placeholder.unparsed("region", ref.id()));
                             }
-                            realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                            sup.info(source, MessageKeys.UNSET_TITLEHOLDER_SUCCESS, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTitleHolderResult.NoFreeholdContract ignored ->
+                                    sup.fail(source, MessageKeys.UNSET_TITLEHOLDER_NO_FREEHOLD_CONTRACT, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTitleHolderResult.NotAuthorized ignored ->
+                                    sup.fail(source, MessageKeys.UNSET_NO_PERMISSION, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTitleHolderResult.NoChange ignored ->
+                                    sup.fail(source, MessageKeys.UNSET_TITLEHOLDER_NO_TITLEHOLDER, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTitleHolderResult.SaleInPayment ignored ->
+                                    sup.fail(source, MessageKeys.UNSET_TITLEHOLDER_SALE_IN_PAYMENT, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTitleHolderResult.UpdateFailed ignored ->
+                                    sup.fail(source, MessageKeys.UNSET_TITLEHOLDER_UPDATE_FAILED, Placeholder.unparsed("region", ref.id()));
                         }
-                        case RealtyBackend.SetTitleHolderResult.NoFreeholdContract ignored ->
-                                sup.fail(source, MessageKeys.UNSET_TITLEHOLDER_NO_FREEHOLD_CONTRACT, Placeholder.unparsed("region", ref.id()));
-                        case RealtyBackend.SetTitleHolderResult.NotAuthorized ignored ->
-                                sup.fail(source, MessageKeys.UNSET_NO_PERMISSION, Placeholder.unparsed("region", ref.id()));
-                        case RealtyBackend.SetTitleHolderResult.NoChange ignored ->
-                                sup.fail(source, MessageKeys.UNSET_TITLEHOLDER_NO_TITLEHOLDER, Placeholder.unparsed("region", ref.id()));
-                        case RealtyBackend.SetTitleHolderResult.SaleInPayment ignored ->
-                                sup.fail(source, MessageKeys.UNSET_TITLEHOLDER_SALE_IN_PAYMENT, Placeholder.unparsed("region", ref.id()));
-                        case RealtyBackend.SetTitleHolderResult.UpdateFailed ignored ->
-                                sup.fail(source, MessageKeys.UNSET_TITLEHOLDER_UPDATE_FAILED, Placeholder.unparsed("region", ref.id()));
-                    }
+                    });
                 });
         return 1;
     }
@@ -1132,27 +1167,30 @@ final class RealtyAdminCommands {
                 (routed, regionId) -> sup.fail(source, MessageKeys.UNSET_NO_PERMISSION, Placeholder.unparsed("region", regionId)),
                 routed -> {
                     RealtyBackend backend = realty.backend();
-                    RealtyBackend.SetTenantResult result = backend.setTenant(ref.id(), ref.worldId(), null,
-                            routed.actor(), routed.vacantOnly());
-                    switch (result) {
-                        case RealtyBackend.SetTenantResult.Success ignored -> {
-                            if (ref.bounds() != null) {
-                                RegionOps.syncOwner(ref.level(), ref.id(), null);
+                    changeHolder(source, ref, backend, () ->
+                            backend.setTenant(ref.id(), ref.worldId(), null,
+                                    routed.actor(), routed.vacantOnly()),
+                            RealtyBackend.SetTenantResult.Success.class, result -> {
+                        switch (result) {
+                            case RealtyBackend.SetTenantResult.Success ignored -> {
+                                if (ref.bounds() != null) {
+                                    RegionOps.syncOwner(ref.level(), ref.id(), null);
+                                }
+                                realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                                sup.info(source, MessageKeys.UNSET_TENANT_SUCCESS, Placeholder.unparsed("region", ref.id()));
                             }
-                            realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                            sup.info(source, MessageKeys.UNSET_TENANT_SUCCESS, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTenantResult.NoLeaseholdContract ignored ->
+                                    sup.fail(source, MessageKeys.UNSET_TENANT_NO_LEASEHOLD_CONTRACT, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTenantResult.NotAuthorized ignored ->
+                                    sup.fail(source, MessageKeys.SET_NOT_LANDLORD, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTenantResult.Occupied ignored ->
+                                    sup.fail(source, MessageKeys.SET_JUST_RENTED, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTenantResult.NoChange ignored ->
+                                    sup.fail(source, MessageKeys.UNSET_TENANT_NO_TENANT, Placeholder.unparsed("region", ref.id()));
+                            case RealtyBackend.SetTenantResult.UpdateFailed ignored ->
+                                    sup.fail(source, MessageKeys.UNSET_TENANT_UPDATE_FAILED, Placeholder.unparsed("region", ref.id()));
                         }
-                        case RealtyBackend.SetTenantResult.NoLeaseholdContract ignored ->
-                                sup.fail(source, MessageKeys.UNSET_TENANT_NO_LEASEHOLD_CONTRACT, Placeholder.unparsed("region", ref.id()));
-                        case RealtyBackend.SetTenantResult.NotAuthorized ignored ->
-                                sup.fail(source, MessageKeys.SET_NOT_LANDLORD, Placeholder.unparsed("region", ref.id()));
-                        case RealtyBackend.SetTenantResult.Occupied ignored ->
-                                sup.fail(source, MessageKeys.SET_JUST_RENTED, Placeholder.unparsed("region", ref.id()));
-                        case RealtyBackend.SetTenantResult.NoChange ignored ->
-                                sup.fail(source, MessageKeys.UNSET_TENANT_NO_TENANT, Placeholder.unparsed("region", ref.id()));
-                        case RealtyBackend.SetTenantResult.UpdateFailed ignored ->
-                                sup.fail(source, MessageKeys.UNSET_TENANT_UPDATE_FAILED, Placeholder.unparsed("region", ref.id()));
-                    }
+                    });
                 });
         return 1;
     }
@@ -2377,54 +2415,4 @@ final class RealtyAdminCommands {
     private MessageContainer messages() {
         return realty.messages();
     }
-
-    private void applyTitleOwners(ServerLevel level, String regionId, @Nullable Party titleHolder) {
-        if (!RegionOps.worldGuardAvailable() || WorldGuardBridge.regionOrNull(level, regionId) == null) {
-            return;
-        }
-        try {
-            if (titleHolder == null) {
-                WorldGuardBridge.setOwners(level, regionId, Set.of(), Set.of());
-                WorldGuardBridge.setMembers(level, regionId, Set.of(), Set.of());
-                return;
-            }
-            switch (titleHolder) {
-                case Party.Personal personal -> {
-                    WorldGuardBridge.setOwners(level, regionId, Set.of(personal.playerUuid()), Set.of());
-                    WorldGuardBridge.setMembers(level, regionId, Set.of(), Set.of());
-                }
-                case Party.Group group -> {
-                    WorldGuardBridge.setOwners(level, regionId, Set.of(), Set.of(group.groupName()));
-                    WorldGuardBridge.setMembers(level, regionId, Set.of(), Set.of());
-                }
-                case Party.Account account -> {
-                    TreasuryApi treasury = realty.treasury();
-                    Set<UUID> players = new HashSet<>();
-                    if (treasury != null) {
-                        try {
-                            var row = treasury.getAccountById(account.accountId());
-                            if (row != null && !row.isArchived()) {
-                                for (var member : treasury.getMembers(account.accountId())) {
-                                    players.add(member.getMemberUuid());
-                                }
-                                for (var authorizer : treasury.getAuthorizers(account.accountId())) {
-                                    players.add(authorizer.getMemberUuid());
-                                }
-                            }
-                        } catch (RuntimeException failure) {
-                            realty.logger().log(java.util.logging.Level.WARNING,
-                                    "Could not read the people of account #" + account.accountId()
-                                            + " for region '" + regionId + "'", failure);
-                        }
-                    }
-                    WorldGuardBridge.setOwners(level, regionId, players, Set.of());
-                    WorldGuardBridge.setMembers(level, regionId, Set.of(), Set.of());
-                }
-            }
-        } catch (Throwable failure) {
-            realty.logger().log(java.util.logging.Level.WARNING,
-                    "Could not update WorldGuard owners for region '" + regionId + "'", failure);
-        }
-    }
-
 }

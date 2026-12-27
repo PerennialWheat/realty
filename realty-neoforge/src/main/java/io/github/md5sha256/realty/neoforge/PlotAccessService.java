@@ -45,6 +45,20 @@ public final class PlotAccessService {
     }
 
     private final Realty realty;
+    private final AccessReads reads = new AccessReads();
+
+    /** Database executor only, after a change can no longer be rolled back. */
+    void clear(RealtyBackend backend, String id, UUID world) {
+        try {
+            backend.clearPlotAccess(id, world);
+        } catch (RuntimeException failure) {
+            // The change is already committed. Continue with the world update and flag manual repair.
+            realty.logger().log(Level.SEVERE, "Could not clear prior plot access for " + id + " in " + world
+                    + ". Review stored grants before syncing access.", failure);
+        } finally {
+            reads.invalidate(id, world);
+        }
+    }
 
     public PlotAccessService(@NotNull Realty realty) {
         this.realty = realty;
@@ -64,7 +78,7 @@ public final class PlotAccessService {
         if (backend == null) {
             return CompletableFuture.completedFuture(new SyncReport(0, 0, Set.of()));
         }
-        return CompletableFuture.supplyAsync(() -> {
+        return reads.track(snapshot -> CompletableFuture.supplyAsync(() -> {
             Set<String> problems = new HashSet<>();
             List<Work> work = new ArrayList<>();
             try {
@@ -78,7 +92,12 @@ public final class PlotAccessService {
                 problems.add("Could not list plots to sync: " + failure.getMessage());
             }
             return new Prepared(work, problems);
-        }, realty.executors().dbExec()).thenCompose(prepared -> applyAll(prepared));
+        }, realty.executors().dbExec()).thenCompose(prepared -> applyAll(prepared, backend, snapshot)));
+    }
+
+    CompletableFuture<SyncReport> afterRemoval(String id, UUID world) {
+        reads.invalidate(id, world);
+        return syncRegion(id, world);
     }
 
     public @NotNull CompletableFuture<SyncReport> syncRegion(@NotNull String regionId, @NotNull UUID worldId) {
@@ -86,7 +105,7 @@ public final class PlotAccessService {
         if (backend == null) {
             return CompletableFuture.completedFuture(new SyncReport(0, 0, Set.of()));
         }
-        return CompletableFuture.supplyAsync(() -> {
+        return reads.track(snapshot -> CompletableFuture.supplyAsync(() -> {
             Set<String> problems = new HashSet<>();
             List<Work> work = new ArrayList<>();
             try {
@@ -98,7 +117,7 @@ public final class PlotAccessService {
                 problems.add("Could not read plot " + regionId + ": " + failure.getMessage());
             }
             return new Prepared(work, problems);
-        }, realty.executors().dbExec()).thenCompose(prepared -> applyAll(prepared));
+        }, realty.executors().dbExec()).thenCompose(prepared -> applyAll(prepared, backend, snapshot)));
     }
 
     public void syncAllAsync(@Nullable Consumer<SyncReport> onDone) {
@@ -117,16 +136,17 @@ public final class PlotAccessService {
     private record Prepared(List<Work> work, Set<String> problems) {
     }
 
-    private CompletableFuture<SyncReport> applyAll(Prepared prepared) {
-        RealtyBackend backend = realty.backend();
-        if (backend == null) {
-            return CompletableFuture.completedFuture(new SyncReport(0, 0, prepared.problems()));
-        }
+    private CompletableFuture<SyncReport> applyAll(Prepared prepared, RealtyBackend backend, AccessReads.Snapshot snapshot) {
         return CompletableFuture.supplyAsync(() -> {
             int checked = 0;
             int changed = 0;
             Set<String> problems = new HashSet<>(prepared.problems());
+            // A stale snapshot must not grant the previous holder access again.
+            if (backend != realty.backend()) {
+                return new SyncReport(0, 0, Set.of("Ownership changed during access sync. Retry the sync."));
+            }
             for (Work work : prepared.work()) {
+                if (!snapshot.current(work.regionId(), work.worldId())) continue;
                 ServerLevel level = levelFor(work.worldId());
                 if (level == null || WorldGuardBridge.regionOrNull(level, work.regionId()) == null) {
                     continue;
@@ -256,7 +276,7 @@ public final class PlotAccessService {
         return known ? Optional.of(members) : Optional.empty();
     }
 
-    private Optional<Set<UUID>> people(PlotAccessEntity entry, Set<String> problems) {
+    Optional<Set<UUID>> people(PlotAccessEntity entry, Set<String> problems) {
         if (entry.accountKind() != AccountKind.BUSINESS) {
             OwnersResult owners = titleOwners(Party.account(entry.accountId(), entry.accountKind()));
             if (owners.problem() != null) {

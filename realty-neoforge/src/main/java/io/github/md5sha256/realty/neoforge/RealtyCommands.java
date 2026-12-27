@@ -40,7 +40,6 @@ import io.github.md5sha256.realty.localisation.MessageKeys;
 import io.github.md5sha256.realty.party.PartyType;
 import io.github.md5sha256.realty.settings.ConfigRegionTag;
 import io.github.md5sha256.realty.settings.DefaultParties;
-import io.paradaux.treasury.api.TreasuryApi;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
@@ -1265,10 +1264,7 @@ public final class RealtyCommands {
                 }
                 realty.signs().index().add(id, worldId);
                 if (finalTitleholder != null) {
-                    applyTitleOwners(level, id, finalTitleholder);
-                    if (refExists(level, id)) {
-                        realty.regionWork().updateChildLandlords(level, id, backend, finalTitleholder);
-                    }
+                    realty.regionWork().applyTitle(level, id, backend, finalTitleholder);
                 }
                 realty.profiles().redrawRegion(id, worldId);
                 sup.info(source, registerExisting ? MessageKeys.REGISTER_FREEHOLD_SUCCESS : MessageKeys.CREATE_FREEHOLD_SUCCESS,
@@ -1428,10 +1424,6 @@ public final class RealtyCommands {
         if (!NeoForge.EVENT_BUS.post(event).isCanceled()) return false;
         sup.fail(source, MessageKeys.COMMON_ACTION_CANCELLED);
         return true;
-    }
-
-    private boolean refExists(ServerLevel level, String id) {
-        return WorldGuardBridge.region(level, id) != null;
     }
 
     private int[] selectionBox(ServerPlayer player) {
@@ -1597,12 +1589,14 @@ public final class RealtyCommands {
                     }
                     RealtyBackend.SetTitleHolderResult result = backend.transferTitleHolder(ref.id(), ref.worldId(),
                             newHolder, actor);
+                    if (result instanceof RealtyBackend.SetTitleHolderResult.Success) {
+                        realty.plotAccess().clear(backend, ref.id(), ref.worldId());
+                    }
                     realty.mainThread().execute(() -> {
                         switch (result) {
                             case RealtyBackend.SetTitleHolderResult.Success success -> {
                                 if (ref.bounds() != null) {
-                                    applyTitleOwners(ref.level(), ref.id(), newHolder);
-                                    realty.regionWork().updateChildLandlords(ref.level(), ref.id(), backend, newHolder);
+                                    realty.regionWork().applyTitle(ref.level(), ref.id(), backend, newHolder);
                                 }
                                 realty.profiles().redrawRegion(ref.id(), ref.worldId());
                                 sup.info(source, MessageKeys.TRANSFER_SUCCESS,
@@ -1733,16 +1727,17 @@ public final class RealtyCommands {
                 realty.mainThread().execute(() -> {
                     if (cancelled(source, Action.BUY, ref, buyer)) return;
                     boolean bypass = Permissions.has(source, "realty.bypass.conflict-of-interest");
-                    java.util.concurrent.CompletableFuture.supplyAsync(
-                            () -> backend.executeBuy(ref.id(), ref.worldId(), actor, buyer, bypass),
-                            realty.executors().dbExec()
-                    ).whenCompleteAsync((result, failure) -> {
-                        if (failure != null) {
-                            sup.failError(source, MessageKeys.BUY_ERROR, failure);
-                            return;
+                    UUID placedBy = player.getUUID();
+                    realty.regionWork().submit(ref, backend, () -> {
+                        var result = backend.executeBuy(ref.id(), ref.worldId(), actor, buyer, bypass);
+                        if (result instanceof RealtyBackend.BuyResult.Success success) {
+                            return completeBuy(source, placedBy, backend, economy, ref, buyer, success);
                         }
-                        handleBuy(source, player, backend, economy, ref, buyer, actor, result);
-                    }, realty.mainThread());
+                        return (Runnable) () -> handleBuy(source, ref, buyer, result);
+                    }, (reply, failure) -> {
+                        if (failure != null) sup.failError(source, MessageKeys.BUY_ERROR, failure);
+                        else reply.run();
+                    });
                 });
             } catch (Throwable failure) {
                 realty.mainThread().execute(() -> sup.failError(source, MessageKeys.BUY_ERROR, failure));
@@ -1751,13 +1746,10 @@ public final class RealtyCommands {
         return 1;
     }
 
-    private void handleBuy(CommandSourceStack source, ServerPlayer player, RealtyBackend backend,
-                           EconomyService economy, RegionOps.RegionRef ref, Party buyer, ActorContext actor,
+    private void handleBuy(CommandSourceStack source, RegionOps.RegionRef ref, Party buyer,
                            RealtyBackend.BuyResult result) {
         switch (result) {
-            case RealtyBackend.BuyResult.Success success -> {
-                completeBuy(source, player, backend, economy, ref, buyer, actor, success);
-            }
+            case RealtyBackend.BuyResult.Success success -> throw new IllegalStateException("Already handled");
             case RealtyBackend.BuyResult.NotAuthorizedToSpend ignored ->
                     sup.fail(source, MessageKeys.BUY_AS_NOT_ALLOWED,
                             Placeholder.unparsed("party", realty.partyNames().display(buyer)));
@@ -1802,21 +1794,20 @@ public final class RealtyCommands {
         return new PartyResolverHolder(null, null, null, "Could not resolve party '" + raw + "'.");
     }
 
-    private void completeBuy(CommandSourceStack source, ServerPlayer player, RealtyBackend backend,
-                             EconomyService economy, RegionOps.RegionRef ref, Party buyer, ActorContext actor,
+    private Runnable completeBuy(CommandSourceStack source, UUID placedBy, RealtyBackend backend,
+                             EconomyService economy, RegionOps.RegionRef ref, Party buyer,
                              RealtyBackend.BuyResult.Success success) {
-        UUID placedBy = player.getUUID();
         Party seller = success.titleHolder() != null ? success.titleHolder() : success.authority();
         FeeQuote fees = success.fees();
         double owed = fees.buyerTotal();
         if (owed > 0) {
-            double balance = economy.balance(buyer);
-            if (balance + 0.0001 < owed) {
+            double balance = Reservation.balance(() -> economy.balance(buyer),
+                    () -> backend.rollbackBuy(ref.id(), ref.worldId(), buyer, success));
+            if (balance < owed) {
                 backend.rollbackBuy(ref.id(), ref.worldId(), buyer, success);
-                sup.fail(source, MessageKeys.BUY_INSUFFICIENT_FUNDS,
+                return () -> sup.fail(source, MessageKeys.BUY_INSUFFICIENT_FUNDS,
                         Placeholder.unparsed("price", CurrencyFormatter.format(owed)),
                         Placeholder.unparsed("balance", CurrencyFormatter.format(balance)));
-                return;
             }
             List<Payment> payments = new ArrayList<>();
             payments.add(new Payment(seller, fees.sellerReceives(), "Plot Purchase: " + ref.id()));
@@ -1833,9 +1824,8 @@ public final class RealtyCommands {
                 if (outcome instanceof PaymentResult.Failure failure) {
                     reversePayments(economy, buyer, placedBy, ref.id(), made);
                     backend.rollbackBuy(ref.id(), ref.worldId(), buyer, success);
-                    sup.fail(source, MessageKeys.BUY_PAYMENT_FAILED,
+                    return () -> sup.fail(source, MessageKeys.BUY_PAYMENT_FAILED,
                             Placeholder.unparsed("error", failure.errorMessage()));
-                    return;
                 }
                 made.add(payment);
             }
@@ -1846,15 +1836,17 @@ public final class RealtyCommands {
             realty.logger().log(java.util.logging.Level.SEVERE, "The buy of " + ref.id() + " by " + buyer
                     + " was paid, but its fees could not be recorded", failure);
         }
-        if (ref.bounds() != null) {
-            applyTitleOwners(ref.level(), ref.id(), buyer);
-            realty.regionWork().updateChildLandlords(ref.level(), ref.id(), backend, buyer);
-        }
-        realty.profiles().redrawRegion(ref.id(), ref.worldId());
-        realty.events().fire(new RealtyEvents.RegionBought(ref, buyer, placedBy, success.titleHolder(), success.price()));
-        sup.info(source, MessageKeys.BUY_SUCCESS,
-                Placeholder.unparsed("price", CurrencyFormatter.format(success.price())),
-                Placeholder.unparsed("region", ref.id()));
+        realty.plotAccess().clear(backend, ref.id(), ref.worldId());
+        return () -> {
+            if (ref.bounds() != null) {
+                realty.regionWork().applyTitle(ref.level(), ref.id(), backend, buyer);
+            }
+            realty.profiles().redrawRegion(ref.id(), ref.worldId());
+            realty.events().fire(new RealtyEvents.RegionBought(ref, buyer, placedBy, success.titleHolder(), success.price()));
+            sup.info(source, MessageKeys.BUY_SUCCESS,
+                    Placeholder.unparsed("price", CurrencyFormatter.format(success.price())),
+                    Placeholder.unparsed("region", ref.id()));
+        };
     }
 
     private record Payment(Party to, double amount, String memo) {
@@ -1897,61 +1889,59 @@ public final class RealtyCommands {
         }
         if (cancelled(source, Action.RENT, ref, null)) return 0;
         UUID tenantId = player.getUUID();
-        realty.executors().dbExec().execute(() -> {
-            try {
-                RealtyBackend.RentResult result = backend.rentRegion(ref.id(), ref.worldId(), tenantId);
-                switch (result) {
-                    case RealtyBackend.RentResult.Success success -> {
-                        double price = success.price();
-                        if (price > 0) {
-                            double balance = economy.balance(Party.personal(tenantId));
-                            if (balance + 0.0001 < price) {
-                                backend.rollbackRent(ref.id(), ref.worldId(), tenantId, success);
-                                realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_INSUFFICIENT_FUNDS,
-                                        Placeholder.unparsed("price", CurrencyFormatter.format(price)),
-                                        Placeholder.unparsed("balance", CurrencyFormatter.format(balance))));
-                                return;
-                            }
-                            PaymentResult payment = economy.transfer(Party.personal(tenantId), success.landlord(), price,
-                                    "Rental Payment: " + ref.id(), tenantId);
-                            if (payment instanceof PaymentResult.Failure failure) {
-                                backend.rollbackRent(ref.id(), ref.worldId(), tenantId, success);
-                                realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_PAYMENT_FAILED,
-                                        Placeholder.unparsed("error", failure.errorMessage())));
-                                return;
-                            }
-                        }
-                        realty.mainThread().execute(() -> {
-                            if (ref.bounds() != null) {
-                                RegionOps.syncOwner(ref.level(), ref.id(), tenantId);
-                            }
-                            realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                            realty.events().fire(new RealtyEvents.RegionRented(ref, Party.personal(tenantId),
-                                    success.landlord(), price, tenantId));
-                            sup.info(source, MessageKeys.RENT_SUCCESS,
-                                    Placeholder.unparsed("region", ref.id()),
+        realty.regionWork().mutate(ref, backend, () -> {
+            RealtyBackend.RentResult result = backend.rentRegion(ref.id(), ref.worldId(), tenantId);
+            switch (result) {
+                case RealtyBackend.RentResult.Success success -> {
+                    double price = success.price();
+                    if (price > 0) {
+                        double balance = Reservation.balance(() -> economy.balance(Party.personal(tenantId)),
+                                () -> backend.rollbackRent(ref.id(), ref.worldId(), tenantId, success));
+                        if (balance < price) {
+                            backend.rollbackRent(ref.id(), ref.worldId(), tenantId, success);
+                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_INSUFFICIENT_FUNDS,
                                     Placeholder.unparsed("price", CurrencyFormatter.format(price)),
-                                    Placeholder.unparsed("duration", DurationFormatter.format(
-                                            Duration.ofSeconds(success.durationSeconds()))));
-                        });
+                                    Placeholder.unparsed("balance", CurrencyFormatter.format(balance))));
+                            return;
+                        }
+                        PaymentResult payment = economy.transfer(Party.personal(tenantId), success.landlord(), price,
+                                "Rental Payment: " + ref.id(), tenantId);
+                        if (payment instanceof PaymentResult.Failure failure) {
+                            backend.rollbackRent(ref.id(), ref.worldId(), tenantId, success);
+                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_PAYMENT_FAILED,
+                                    Placeholder.unparsed("error", failure.errorMessage())));
+                            return;
+                        }
                     }
-                    case RealtyBackend.RentResult.NoLeaseholdContract ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_NO_LEASEHOLD_CONTRACT,
-                                    Placeholder.unparsed("region", ref.id())));
-                    case RealtyBackend.RentResult.AlreadyOccupied ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_ALREADY_OCCUPIED,
-                                    Placeholder.unparsed("region", ref.id())));
-                    case RealtyBackend.RentResult.NotAcceptingTenants ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_NOT_ACCEPTING_TENANTS,
-                                    Placeholder.unparsed("region", ref.id())));
-                    case RealtyBackend.RentResult.UpdateFailed ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_UPDATE_FAILED,
-                                    Placeholder.unparsed("region", ref.id())));
+                    realty.plotAccess().clear(backend, ref.id(), ref.worldId());
+                    realty.mainThread().execute(() -> {
+                        if (ref.bounds() != null) {
+                            RegionOps.syncOwner(ref.level(), ref.id(), tenantId);
+                        }
+                        realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                        realty.events().fire(new RealtyEvents.RegionRented(ref, Party.personal(tenantId),
+                                success.landlord(), price, tenantId));
+                        sup.info(source, MessageKeys.RENT_SUCCESS,
+                                Placeholder.unparsed("region", ref.id()),
+                                Placeholder.unparsed("price", CurrencyFormatter.format(price)),
+                                Placeholder.unparsed("duration", DurationFormatter.format(
+                                        Duration.ofSeconds(success.durationSeconds()))));
+                    });
                 }
-            } catch (Throwable failure) {
-                realty.mainThread().execute(() -> sup.failError(source, MessageKeys.RENT_ERROR, failure));
+                case RealtyBackend.RentResult.NoLeaseholdContract ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_NO_LEASEHOLD_CONTRACT,
+                                Placeholder.unparsed("region", ref.id())));
+                case RealtyBackend.RentResult.AlreadyOccupied ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_ALREADY_OCCUPIED,
+                                Placeholder.unparsed("region", ref.id())));
+                case RealtyBackend.RentResult.NotAcceptingTenants ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_NOT_ACCEPTING_TENANTS,
+                                Placeholder.unparsed("region", ref.id())));
+                case RealtyBackend.RentResult.UpdateFailed ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.RENT_UPDATE_FAILED,
+                                Placeholder.unparsed("region", ref.id())));
             }
-        });
+        }, failure -> sup.failError(source, MessageKeys.RENT_ERROR, failure));
         return 1;
     }
 
@@ -1979,48 +1969,45 @@ public final class RealtyCommands {
         }
         if (cancelled(source, Action.UNRENT, ref, null)) return 0;
         UUID tenantId = player.getUUID();
-        realty.executors().dbExec().execute(() -> {
-            try {
-                RealtyBackend.UnrentResult result = backend.unrentRegion(ref.id(), ref.worldId(), tenantId);
-                switch (result) {
-                    case RealtyBackend.UnrentResult.Success success -> {
-                        double refund = success.refund();
-                        if (refund > 0) {
-                            PaymentResult payment = economy.transfer(success.landlord(), Party.personal(success.tenantId()),
-                                    refund, "Early Lease Termination Refund: " + ref.id(), tenantId);
-                            if (payment instanceof PaymentResult.Failure failure) {
-                                backend.rollbackUnrent(ref.id(), ref.worldId(), tenantId, success);
-                                realty.mainThread().execute(() -> sup.fail(source, MessageKeys.UNRENT_REFUND_FAILED,
-                                        Placeholder.unparsed("error", failure.errorMessage())));
-                                return;
-                            }
+        realty.regionWork().mutate(ref, backend, () -> {
+            RealtyBackend.UnrentResult result = backend.unrentRegion(ref.id(), ref.worldId(), tenantId);
+            switch (result) {
+                case RealtyBackend.UnrentResult.Success success -> {
+                    double refund = success.refund();
+                    if (refund > 0) {
+                        PaymentResult payment = economy.transfer(success.landlord(), Party.personal(success.tenantId()),
+                                refund, "Early Lease Termination Refund: " + ref.id(), tenantId);
+                        if (payment instanceof PaymentResult.Failure failure) {
+                            backend.rollbackUnrent(ref.id(), ref.worldId(), tenantId, success);
+                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.UNRENT_REFUND_FAILED,
+                                    Placeholder.unparsed("error", failure.errorMessage())));
+                            return;
                         }
-                        realty.mainThread().execute(() -> {
-                            if (ref.bounds() != null) {
-                                RegionOps.syncOwner(ref.level(), ref.id(), null);
-                            }
-                            realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                            realty.events().fire(new RealtyEvents.RegionUnrented(ref, Party.personal(success.tenantId()),
-                                    success.landlord(), refund, tenantId));
-                            sup.info(source, MessageKeys.UNRENT_SUCCESS,
-                                    Placeholder.unparsed("region", ref.id()),
-                                    Placeholder.unparsed("refund", CurrencyFormatter.format(refund)));
-                        });
                     }
-                    case RealtyBackend.UnrentResult.NoLeaseholdContract ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.UNRENT_NO_LEASEHOLD_CONTRACT,
-                                    Placeholder.unparsed("region", ref.id())));
-                    case RealtyBackend.UnrentResult.Terminating ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.UNRENT_TERMINATING,
-                                    Placeholder.unparsed("region", ref.id())));
-                    case RealtyBackend.UnrentResult.UpdateFailed ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.UNRENT_NOT_TENANT,
-                                    Placeholder.unparsed("region", ref.id())));
+                    realty.plotAccess().clear(backend, ref.id(), ref.worldId());
+                    realty.mainThread().execute(() -> {
+                        if (ref.bounds() != null) {
+                            RegionOps.syncOwner(ref.level(), ref.id(), null);
+                        }
+                        realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                        realty.events().fire(new RealtyEvents.RegionUnrented(ref, Party.personal(success.tenantId()),
+                                success.landlord(), refund, tenantId));
+                        sup.info(source, MessageKeys.UNRENT_SUCCESS,
+                                Placeholder.unparsed("region", ref.id()),
+                                Placeholder.unparsed("refund", CurrencyFormatter.format(refund)));
+                    });
                 }
-            } catch (Throwable failure) {
-                realty.mainThread().execute(() -> sup.failError(source, MessageKeys.UNRENT_ERROR, failure));
+                case RealtyBackend.UnrentResult.NoLeaseholdContract ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.UNRENT_NO_LEASEHOLD_CONTRACT,
+                                Placeholder.unparsed("region", ref.id())));
+                case RealtyBackend.UnrentResult.Terminating ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.UNRENT_TERMINATING,
+                                Placeholder.unparsed("region", ref.id())));
+                case RealtyBackend.UnrentResult.UpdateFailed ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.UNRENT_NOT_TENANT,
+                                Placeholder.unparsed("region", ref.id())));
             }
-        });
+        }, failure -> sup.failError(source, MessageKeys.UNRENT_ERROR, failure));
         return 1;
     }
 
@@ -2048,54 +2035,51 @@ public final class RealtyCommands {
         }
         if (cancelled(source, Action.EXTEND, ref, null)) return 0;
         UUID tenantId = player.getUUID();
-        realty.executors().dbExec().execute(() -> {
-            try {
-                RealtyBackend.RenewLeaseholdResult result = backend.renewLeasehold(ref.id(), ref.worldId(), tenantId);
-                switch (result) {
-                    case RealtyBackend.RenewLeaseholdResult.Success success -> {
-                        double price = success.price();
-                        if (price > 0) {
-                            double balance = economy.balance(Party.personal(tenantId));
-                            if (balance + 0.0001 < price) {
-                                backend.rollbackRenewLeasehold(ref.id(), ref.worldId(), tenantId, success);
-                                realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_INSUFFICIENT_FUNDS,
-                                        Placeholder.unparsed("price", CurrencyFormatter.format(price)),
-                                        Placeholder.unparsed("balance", CurrencyFormatter.format(balance))));
-                                return;
-                            }
-                            PaymentResult payment = economy.transfer(Party.personal(tenantId), success.landlord(), price,
-                                    "Lease Extension Payment: " + ref.id(), tenantId);
-                            if (payment instanceof PaymentResult.Failure failure) {
-                                backend.rollbackRenewLeasehold(ref.id(), ref.worldId(), tenantId, success);
-                                realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_PAYMENT_FAILED,
-                                        Placeholder.unparsed("error", failure.errorMessage())));
-                                return;
-                            }
+        realty.regionWork().mutate(ref, backend, () -> {
+            RealtyBackend.RenewLeaseholdResult result = backend.renewLeasehold(ref.id(), ref.worldId(), tenantId);
+            switch (result) {
+                case RealtyBackend.RenewLeaseholdResult.Success success -> {
+                    double price = success.price();
+                    if (price > 0) {
+                        double balance = Reservation.balance(() -> economy.balance(Party.personal(tenantId)),
+                                () -> backend.rollbackRenewLeasehold(ref.id(), ref.worldId(), tenantId, success));
+                        if (balance < price) {
+                            backend.rollbackRenewLeasehold(ref.id(), ref.worldId(), tenantId, success);
+                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_INSUFFICIENT_FUNDS,
+                                    Placeholder.unparsed("price", CurrencyFormatter.format(price)),
+                                    Placeholder.unparsed("balance", CurrencyFormatter.format(balance))));
+                            return;
                         }
-                        realty.mainThread().execute(() -> {
-                            realty.profiles().redrawRegion(ref.id(), ref.worldId());
-                            sup.info(source, MessageKeys.EXTEND_SUCCESS,
-                                    Placeholder.unparsed("region", ref.id()),
-                                    Placeholder.unparsed("price", CurrencyFormatter.format(price)));
-                        });
+                        PaymentResult payment = economy.transfer(Party.personal(tenantId), success.landlord(), price,
+                                "Lease Extension Payment: " + ref.id(), tenantId);
+                        if (payment instanceof PaymentResult.Failure failure) {
+                            backend.rollbackRenewLeasehold(ref.id(), ref.worldId(), tenantId, success);
+                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_PAYMENT_FAILED,
+                                    Placeholder.unparsed("error", failure.errorMessage())));
+                            return;
+                        }
                     }
-                    case RealtyBackend.RenewLeaseholdResult.NoLeaseholdContract ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_NO_LEASEHOLD_CONTRACT,
-                                    Placeholder.unparsed("region", ref.id())));
-                    case RealtyBackend.RenewLeaseholdResult.NoExtensionsRemaining ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_NO_EXTENSIONS,
-                                    Placeholder.unparsed("region", ref.id())));
-                    case RealtyBackend.RenewLeaseholdResult.Terminating ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_TERMINATING,
-                                    Placeholder.unparsed("region", ref.id())));
-                    case RealtyBackend.RenewLeaseholdResult.UpdateFailed ignored ->
-                            realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_NOT_TENANT,
-                                    Placeholder.unparsed("region", ref.id())));
+                    realty.mainThread().execute(() -> {
+                        realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                        sup.info(source, MessageKeys.EXTEND_SUCCESS,
+                                Placeholder.unparsed("region", ref.id()),
+                                Placeholder.unparsed("price", CurrencyFormatter.format(price)));
+                    });
                 }
-            } catch (Throwable failure) {
-                realty.mainThread().execute(() -> sup.failError(source, MessageKeys.EXTEND_ERROR, failure));
+                case RealtyBackend.RenewLeaseholdResult.NoLeaseholdContract ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_NO_LEASEHOLD_CONTRACT,
+                                Placeholder.unparsed("region", ref.id())));
+                case RealtyBackend.RenewLeaseholdResult.NoExtensionsRemaining ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_NO_EXTENSIONS,
+                                Placeholder.unparsed("region", ref.id())));
+                case RealtyBackend.RenewLeaseholdResult.Terminating ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_TERMINATING,
+                                Placeholder.unparsed("region", ref.id())));
+                case RealtyBackend.RenewLeaseholdResult.UpdateFailed ignored ->
+                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.EXTEND_UPDATE_FAILED,
+                                Placeholder.unparsed("region", ref.id())));
             }
-        });
+        }, failure -> sup.failError(source, MessageKeys.EXTEND_ERROR, failure));
         return 1;
     }
 
@@ -2839,6 +2823,7 @@ public final class RealtyCommands {
                         Placeholder.unparsed("region", ref.id())));
                 return;
             }
+            realty.plotAccess().clear(backend, ref.id(), ref.worldId());
             if (!oldRules) {
                 var settlement = economy.settlement();
                 if (settlement != null) {
@@ -2848,8 +2833,7 @@ public final class RealtyCommands {
             }
             realty.mainThread().execute(() -> {
                 if (ref.bounds() != null) {
-                    applyTitleOwners(ref.level(), ref.id(), payer);
-                    realty.regionWork().updateChildLandlords(ref.level(), ref.id(), backend, payer);
+                    realty.regionWork().applyTitle(ref.level(), ref.id(), backend, payer);
                 }
                 realty.profiles().redrawRegion(ref.id(), ref.worldId());
                 realty.events().fire(new RealtyEvents.OwnershipTransferred(ref, payer, payerId, titleHolder,
@@ -3639,61 +3623,10 @@ public final class RealtyCommands {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Shared ownership helpers
+    // Shared helpers
     // ---------------------------------------------------------------------------------------------
 
     private MessageContainer messages() {
         return realty.messages();
     }
-
-    /** Applies a titleholder's people/groups as the region's WorldGuard owners and clears members. */
-    void applyTitleOwners(ServerLevel level, String regionId, @Nullable Party titleHolder) {
-        if (!RegionOps.worldGuardAvailable() || WorldGuardBridge.regionOrNull(level, regionId) == null) {
-            return;
-        }
-        try {
-            if (titleHolder == null) {
-                WorldGuardBridge.setOwners(level, regionId, Set.of(), Set.of());
-                WorldGuardBridge.setMembers(level, regionId, Set.of(), Set.of());
-                return;
-            }
-            switch (titleHolder) {
-                case Party.Personal personal -> {
-                    WorldGuardBridge.setOwners(level, regionId, Set.of(personal.playerUuid()), Set.of());
-                    WorldGuardBridge.setMembers(level, regionId, Set.of(), Set.of());
-                }
-                case Party.Group group -> {
-                    WorldGuardBridge.setOwners(level, regionId, Set.of(), Set.of(group.groupName()));
-                    WorldGuardBridge.setMembers(level, regionId, Set.of(), Set.of());
-                }
-                case Party.Account account -> {
-                    TreasuryApi treasury = realty.treasury();
-                    Set<UUID> players = new java.util.HashSet<>();
-                    if (treasury != null) {
-                        try {
-                            var row = treasury.getAccountById(account.accountId());
-                            if (row != null && !row.isArchived()) {
-                                for (var member : treasury.getMembers(account.accountId())) {
-                                    players.add(member.getMemberUuid());
-                                }
-                                for (var authorizer : treasury.getAuthorizers(account.accountId())) {
-                                    players.add(authorizer.getMemberUuid());
-                                }
-                            }
-                        } catch (RuntimeException failure) {
-                            realty.logger().log(java.util.logging.Level.WARNING,
-                                    "Could not read the people of account #" + account.accountId()
-                                            + " for region '" + regionId + "'", failure);
-                        }
-                    }
-                    WorldGuardBridge.setOwners(level, regionId, players, Set.of());
-                    WorldGuardBridge.setMembers(level, regionId, Set.of(), Set.of());
-                }
-            }
-        } catch (Throwable failure) {
-            realty.logger().log(java.util.logging.Level.WARNING,
-                    "Could not update WorldGuard owners for region '" + regionId + "'", failure);
-        }
-    }
-
 }
