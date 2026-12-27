@@ -34,7 +34,7 @@ soft dependencies.
 On first start Realty creates `config/realty/` from the bundled templates:
 
 - `config.yml` — database, legacy create defaults, holding account toggle, auction defaults,
-  fallback region box size, settlement sweep interval.
+  settlement sweep interval.
 - `query-service.yml` — the private HTTP endpoint used by the standalone `realty-rest` service
   (shared secret, bind host/port, request timeout, resource packs). It is disabled while
   `shared-secret` is empty, exactly like the Paper adapter.
@@ -121,7 +121,7 @@ defaults are read directly from the original resource directories.
   accounts by name or `#id`, mapped groups, archived/authorization/type checks, holding-account
   refusal, ambiguity refusals). `--as <party>` on buy, offer send/pay/withdraw, auction bid/paybid,
   and list; account/group titleholders and landlords; `set titleholder <party>` and transfer.
-- **Ownership/leases**: create/register freehold/leasehold (WorldEdit selection or fallback box,
+- **Ownership/leases**: create/register freehold/leasehold (WorldEdit selection or existing region,
   legacy positional and `--price/--duration/--maxrenewals/--landlord/--authority/--titleholder`
   forms), buy (fee preview and `--confirm <total>`), rent/extend/unrent, delete
   (`--includeworldguard`/`true`), transfer, `set`/`unset` price/rent/duration/maxextensions/
@@ -200,6 +200,36 @@ defaults are read directly from the original resource directories.
   finalization, payouts/refunds with retries and stuck-instalment reporting, expired/terminated
   leaseholds, marked subregion deletion, periodic firm-closure + plot-access sync.
 - **Command aliases**: `/realty` and `/rl`.
+
+## Region creation, offers and events
+
+`/realty create` needs a complete WorldEdit selection. Cuboids and polygons keep their
+footprint. Other selection types use the bounding cuboid as on Paper. The old
+`regions.fallback-box-size` setting has no effect. Use `/realty register` for an existing
+WorldGuard region.
+
+Offer acceptance and rejection first match the seller's open offers in the region.
+A bare name can select only a player. Use a party prefix for groups and accounts.
+For example, `bus:#8` selects business account 8 even if its firm owns more than one
+account. Suggestions for the current region share a five-second read per seller and
+region. Execution checks the offers again.
+
+Listen on the NeoForge game bus for these classes in `io.github.md5sha256.realty.event`.
+
+- `RegionActionEvent` runs on the server thread before a mutation. Call `setCanceled(true)`
+  to veto. Check `action()`, `region()`, `actor()` and the optional `proposal()` for terms such
+  as `Bid`, `Offer`, `Price` or `Transfer`. The original BUY action keeps `buyer()`.
+  The actor may be absent for console commands. CREATE and REGISTER are separate actions.
+  A preflight can still be followed by a backend refusal.
+- `RealtyLifecycleEvent` publishes completed actions and notices on the server thread.
+  Match `payload()` against the records in `RealtyEvents`. For example, `AuctionEnded`
+  announces the end of bidding, while `OwnershipTransferred` reports finalization and
+  the locked fee quote for the purchase. Existing local subscribers still receive their
+  records. Subscribe through one path to avoid double counting. These messages are
+  best effort and cannot cancel completed changes.
+
+The adapter tests compare the action inventory with the Paper API sources. When merging
+new events, also verify the command sites, payloads and timing manually.
 
 ## Known gaps / limitations
 

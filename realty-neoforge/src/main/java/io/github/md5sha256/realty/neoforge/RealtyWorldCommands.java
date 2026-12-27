@@ -11,6 +11,7 @@ import com.sk89q.worldedit.regions.CuboidRegion;
 import com.sk89q.worldedit.regions.Region;
 import com.sk89q.worldguard.protection.managers.RegionManager;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
+import io.github.md5sha256.realty.event.RegionActionEvent;
 import io.github.md5sha256.realty.Realty;
 import io.github.md5sha256.realty.api.ActorContext;
 import io.github.md5sha256.realty.api.LeaseholdRoles;
@@ -858,6 +859,7 @@ final class RealtyWorldCommands {
             });
             return 1;
         }
+        if (sup.cancelled(source, RegionActionEvent.Action.DELETE, ref, null)) return 0;
         boolean bypass = Permissions.has(source, "realty.command.subregion.delete.others");
         realty.executors().dbExec().execute(() -> {
             try {
@@ -1112,6 +1114,7 @@ final class RealtyWorldCommands {
                 }
                 realty.mainThread().execute(() -> {
                     long oldVolume = (long) (ref.bounds().maxX() - ref.bounds().minX() + 1) * (ref.bounds().maxY() - ref.bounds().minY() + 1) * (ref.bounds().maxZ() - ref.bounds().minZ() + 1);
+                    if (sup.cancelled(source, ref, new RegionActionEvent.Redefine(WorldGuardBridge.bounds(replacement)))) return;
                     WorldGuardBridge.RenameResult wg = WorldGuardBridge.redefine(level, ref.id(), replacement);
                     if (!wg.ok()) {
                         sup.fail(source, MessageKeys.REDEFINE_UNSUPPORTED_REGION, Placeholder.unparsed("region", ref.id()));

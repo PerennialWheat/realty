@@ -95,6 +95,7 @@ public final class Sweeper {
                         + " by " + expired.paymentDeadline() + ".");
                 realty.mainThread().execute(() -> {
                     RegionOps.RegionRef region = regionRef(server, expired.worldId(), expired.worldGuardRegionId());
+                    events.fire(new RealtyEvents.AuctionEnded(region, expired));
                     realty.notifications().toPlaced(java.util.List.of(winner), region,
                             MessageKeys.NOTIFICATION_AUCTION_WON,
                             realty.messages().messageFor(MessageKeys.NOTIFICATION_AUCTION_WON,
@@ -111,6 +112,7 @@ public final class Sweeper {
                 logger.info("Auction for region '" + expired.worldGuardRegionId() + "' ended with no bids.");
                 realty.mainThread().execute(() -> {
                     RegionOps.RegionRef region = regionRef(server, expired.worldId(), expired.worldGuardRegionId());
+                    events.fire(new RealtyEvents.AuctionEnded(region, expired));
                     realty.notifications().notifyParty(Party.personal(expired.auctioneerId()), region,
                             MessageKeys.NOTIFICATION_AUCTION_ENDED_NO_BIDS,
                             Placeholder.unparsed("region", expired.worldGuardRegionId()));
@@ -162,7 +164,9 @@ public final class Sweeper {
                                 pending.buyer());
                         events.fire(new RealtyEvents.OwnershipTransferred(
                                 regionRef(server, pending.worldId(), pending.regionId()), pending.buyer(),
-                                pending.placedBy(), pending.titleHolder(), pending.kind().name().toLowerCase()));
+                                pending.placedBy(), pending.titleHolder(),
+                                pending.kind() == RealtyBackend.PendingFinalize.Kind.BID ? "auction" : "offer",
+                                pending.fees()));
                         realty.profiles().redrawRegion(pending.regionId(), pending.worldId());
                     });
                 }

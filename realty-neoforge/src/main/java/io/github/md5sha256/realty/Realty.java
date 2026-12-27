@@ -100,7 +100,8 @@ public class Realty {
     private final Path configDir;
     private final MainThreadExecutor mainThread = new MainThreadExecutor();
     private final ExecutorState executors;
-    private final RealtyEvents events = new RealtyEvents();
+    private final RealtyEvents events = new RealtyEvents(
+            event -> mainThread.execute(() -> NeoForge.EVENT_BUS.post(event)));
     private final PartyNames partyNames = new PartyNames();
     private final SubregionWandService subregionWand = new SubregionWandService();
     private final FirmLookup firmLookup = new FirmLookupImpl();

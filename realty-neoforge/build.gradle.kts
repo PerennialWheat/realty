@@ -58,14 +58,19 @@ sourceSets.test.get().java.source(signCacheTests)
 tasks.test {
     useJUnitPlatform()
     inputs.file("../realty-paper/src/main/resources/paper-plugin.yml")
+    inputs.dir("../realty-paper-api/src/main/java/io/github/md5sha256/realty/api/event")
 }
 
 dependencies {
     testImplementation(platform("org.junit:junit-bom:5.11.4"))
     testImplementation("org.junit.jupiter:junit-jupiter")
+    // Run an isolated game bus without booting a Minecraft server.
+    testImplementation("net.neoforged:bus:8.0.5")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
     // The server supplies Gson, but the standalone test runtime otherwise pulls an older copy.
     testRuntimeOnly("com.google.code.gson:gson:2.10.1")
+    // The WorldEdit and WorldGuard mods use Minecraft's Guava at runtime.
+    testRuntimeOnly("com.google.guava:guava:32.1.2-jre")
     implementation(project(":realty-backend"))
     implementation("org.jetbrains:annotations:26.0.2-1")
 
@@ -77,8 +82,10 @@ dependencies {
     implementation("net.kyori:adventure-text-serializer-plain:4.26.1")
 
     // Provided at runtime by the WorldGuard / WorldEdit mods (optional soft dependencies).
-    compileOnly("curse.maven:worldguard-neoforge-1706897:8944941")
-    compileOnly("curse.maven:worldedit-225608:5830452")
+    for (mod in listOf("curse.maven:worldguard-neoforge-1706897:8944941", "curse.maven:worldedit-225608:5830452")) {
+        compileOnly(mod)
+        testImplementation(mod)
+    }
 
     // Source substitutions in the root settings keep the mod and API revisions together.
     compileOnly("io.paradaux:treasury-api") { isTransitive = false }

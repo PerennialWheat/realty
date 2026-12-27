@@ -41,10 +41,6 @@ auction:
   default-min-bid: 100.0
   default-min-step: 10.0
 
-regions:
-  # Size of the cube created when the player has no WorldEdit selection.
-  fallback-box-size: 10
-
 settlement:
   # How often (in server ticks) the background settlement sweep runs. 0 disables it.
   sweep-interval-ticks: 200

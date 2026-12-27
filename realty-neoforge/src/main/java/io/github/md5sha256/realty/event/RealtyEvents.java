@@ -1,5 +1,6 @@
 package io.github.md5sha256.realty.event;
 
+import io.github.md5sha256.realty.api.FeeQuote;
 import io.github.md5sha256.realty.api.Party;
 import io.github.md5sha256.realty.api.RealtyBackend;
 import io.github.md5sha256.realty.neoforge.RegionOps;
@@ -27,6 +28,16 @@ public final class RealtyEvents {
     private static final Logger LOG = Logger.getLogger("Realty");
     private final Map<Class<?>, List<Consumer<Object>>> listeners = new ConcurrentHashMap<>();
 
+    private final Consumer<RealtyLifecycleEvent> publish;
+
+    public RealtyEvents() {
+        this(event -> {});
+    }
+
+    public RealtyEvents(Consumer<RealtyLifecycleEvent> publish) {
+        this.publish = publish;
+    }
+
     @SuppressWarnings("unchecked")
     public <T> void on(@NotNull Class<T> type, @NotNull Consumer<T> listener) {
         listeners.computeIfAbsent(type, ignored -> new CopyOnWriteArrayList<>())
@@ -34,18 +45,35 @@ public final class RealtyEvents {
     }
 
     public void fire(@NotNull Object event) {
-        List<Consumer<Object>> registered = listeners.get(event.getClass());
-        if (registered == null) {
-            return;
-        }
-        for (Consumer<Object> listener : registered) {
+        for (Consumer<Object> listener : listeners.getOrDefault(event.getClass(), List.of())) {
             try {
                 listener.accept(event);
             } catch (Throwable failure) {
                 LOG.log(Level.WARNING, "A Realty listener failed for " + event.getClass().getSimpleName(), failure);
             }
         }
+        try {
+            publish.accept(new RealtyLifecycleEvent(event));
+        } catch (RuntimeException failure) {
+            LOG.log(Level.WARNING, "Could not publish " + event.getClass().getSimpleName(), failure);
+        }
     }
+
+    public record RegionCreated(RegionOps.RegionRef region, boolean leasehold, boolean registered) {}
+    public record PriceChanged(RegionOps.RegionRef region, double price) {}
+    public record TitleTransferred(RegionOps.RegionRef region, @Nullable Party holder) {}
+    public record LandlordSet(RegionOps.RegionRef region, Party landlord) {}
+    public record TenantSet(RegionOps.RegionRef region, @Nullable UUID tenant) {}
+    public record LeaseExtended(RegionOps.RegionRef region, UUID tenant, double price) {}
+    public record AuctionEnded(@Nullable RegionOps.RegionRef region, RealtyBackend.ExpiredBiddingAuction result) {}
+    public record AuctionCreated(RegionOps.RegionRef region, UUID auctioneer, RegionActionEvent.Auction terms) {}
+    public enum AgentAction { INVITED, ACCEPTED, REJECTED, WITHDRAWN, REMOVED }
+    public record AgentChanged(RegionOps.RegionRef region, AgentAction action, UUID agent, UUID actor) {}
+    public record FeeChanged(RegionOps.RegionRef region, Party recipient, RegionActionEvent.Fee terms,
+                             boolean needsApproval) {}
+    public record FeeRemoved(RegionOps.RegionRef region, UUID actor, boolean authority) {}
+    public record FeeResolved(RegionOps.RegionRef region, Party recipient, double percent, boolean approved) {}
+    public record LevyChanged(RegionOps.RegionRef region, Party authority, @Nullable String name, boolean all) {}
 
     // --- Notifications and settlement ---
 
@@ -76,7 +104,11 @@ public final class RealtyEvents {
 
     public record OwnershipTransferred(@Nullable RegionOps.RegionRef region, @NotNull Party newTitleHolder,
                                        @NotNull UUID placedBy, @Nullable Party previousTitleHolder,
-                                       @NotNull String source) {
+                                       @NotNull String source, @Nullable FeeQuote fees) {
+        public OwnershipTransferred(RegionOps.RegionRef region, Party newTitleHolder, UUID placedBy,
+                                    Party previousTitleHolder, String source) {
+            this(region, newTitleHolder, placedBy, previousTitleHolder, source, null);
+        }
     }
 
     public record RegionRented(@Nullable RegionOps.RegionRef region, @NotNull Party tenant, @NotNull Party landlord,

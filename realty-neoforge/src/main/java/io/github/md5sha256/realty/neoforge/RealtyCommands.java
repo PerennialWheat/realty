@@ -9,6 +9,7 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.SuggestionProvider;
 import io.github.md5sha256.realty.Realty;
 import io.github.md5sha256.realty.access.AccessNames;
+import io.github.md5sha256.realty.api.AccountKind;
 import io.github.md5sha256.realty.api.ActorContext;
 import io.github.md5sha256.realty.api.CurrencyFormatter;
 import io.github.md5sha256.realty.api.DurationFormatter;
@@ -34,10 +35,13 @@ import io.github.md5sha256.realty.economy.PaymentResult;
 import io.github.md5sha256.realty.event.RealtyEvents;
 import io.github.md5sha256.realty.event.RegionActionEvent;
 import io.github.md5sha256.realty.event.RegionActionEvent.Action;
-import net.neoforged.neoforge.common.NeoForge;
 import io.github.md5sha256.realty.localisation.MessageContainer;
 import io.github.md5sha256.realty.localisation.MessageKeys;
+import io.github.md5sha256.realty.party.PartyName;
+import io.github.md5sha256.realty.party.PartyRefusal;
+import io.github.md5sha256.realty.party.PartyResolver;
 import io.github.md5sha256.realty.party.PartyType;
+import io.github.md5sha256.realty.util.ExpiringReads;
 import io.github.md5sha256.realty.settings.ConfigRegionTag;
 import io.github.md5sha256.realty.settings.DefaultParties;
 import net.kyori.adventure.text.Component;
@@ -47,13 +51,13 @@ import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.SharedSuggestionProvider;
-import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.text.SimpleDateFormat;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -64,6 +68,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * The NeoForge {@code /realty} (alias {@code /rl}) command tree. Region/party resolution happens
@@ -221,9 +226,11 @@ public final class RealtyCommands {
                 .then(Commands.literal("outbox").executes(this::offerOutbox))
                 .then(Commands.literal("accept")
                         .then(RealtyCommandSupport.greedyArg("args")
+                                .suggests(offerSuggestions("realty.command.offer.accept"))
                                 .executes(ctx -> offerAccept(ctx, RealtyCommandSupport.s(ctx, "args")))))
                 .then(Commands.literal("reject")
                         .then(RealtyCommandSupport.greedyArg("args")
+                                .suggests(offerSuggestions("realty.command.offer.reject"))
                                 .executes(ctx -> offerReject(ctx, RealtyCommandSupport.s(ctx, "args")))))
                 .then(Commands.literal("rejectall")
                         .executes(ctx -> offerRejectAll(ctx, null))
@@ -1198,7 +1205,13 @@ public final class RealtyCommands {
         ServerLevel level = player.serverLevel();
         UUID worldId = RegionOps.worldId(level);
         WorldGuardBridge.RegionBounds existing = WorldGuardBridge.region(level, id);
-        int[] selection = registerExisting ? null : selectionBox(player);
+        String errorKey = registerExisting ? MessageKeys.REGISTER_FREEHOLD_ERROR : MessageKeys.CREATE_ERROR;
+        var selection = registerExisting || !RegionOps.worldEditAvailable() ? null
+                : WorldGuardBridge.Creation.from(id, WorldEditBridge.region(player));
+        if (!registerExisting && selection == null) {
+            sup.fail(source, MessageKeys.CREATE_INCOMPLETE_SELECTION);
+            return 0;
+        }
         Double finalPrice = price;
         if (authorityName == null && defaults.freeholdAuthority() == null) {
             authorityName = realty.config().defaults().freeholdAuthority();
@@ -1213,35 +1226,32 @@ public final class RealtyCommands {
                 sup.resolveForCreation(source, title, clear ? null : defaults.freeholdTitleholder(), titleholder -> {
             if (backend != realty.backend() || player.serverLevel() != level
                     || !java.util.Objects.equals(existing, WorldGuardBridge.region(level, id))) {
-                sup.fail(source, MessageKeys.CREATE_ERROR, Placeholder.unparsed("error", "Region or backend changed"));
+                sup.fail(source, errorKey, Placeholder.unparsed("error", "Region or backend changed"));
                 return;
             }
             boolean createdWorldGuard = false;
             if (registerExisting) {
                 if (existing == null) {
-                    sup.fail(source, MessageKeys.CREATE_ERROR,
+                    sup.fail(source, errorKey,
                             Placeholder.unparsed("error", "No WorldGuard region named '" + id + "' exists in this world."));
                     return;
                 }
-                if (cancelled(source, Action.REGISTER, new RegionOps.RegionRef(level, worldId, id, existing), null)) return;
+                if (sup.cancelled(source, Action.REGISTER, new RegionOps.RegionRef(level, worldId, id, existing), null)) return;
             } else {
                 if (existing != null) {
                     sup.fail(source, MessageKeys.CREATE_REGION_EXISTS, Placeholder.unparsed("region", id));
                     return;
                 }
-                int[] box = selection;
-                var bounds = new WorldGuardBridge.RegionBounds(id, box[0], box[1], box[2], box[3], box[4], box[5],
-                        0, null, Set.of(), Set.of());
-                if (cancelled(source, Action.CREATE, new RegionOps.RegionRef(level, worldId, id, bounds), null)) return;
+                if (sup.cancelled(source, Action.CREATE, new RegionOps.RegionRef(level, worldId, id, selection.bounds()), null)) return;
                 try {
-                    if (!WorldGuardBridge.createCuboid(level, id, box[0], box[1], box[2], box[3], box[4], box[5])) {
-                        sup.fail(source, MessageKeys.CREATE_ERROR,
+                    if (!selection.create(level)) {
+                        sup.fail(source, errorKey,
                                 Placeholder.unparsed("error", "WorldGuard could not create region '" + id + "'."));
                         return;
                     }
                     createdWorldGuard = true;
                 } catch (Throwable failure) {
-                    sup.failError(source, MessageKeys.CREATE_ERROR, failure);
+                    sup.failError(source, errorKey, failure);
                     return;
                 }
             }
@@ -1252,14 +1262,15 @@ public final class RealtyCommands {
             realty.regionWork().writes.submit(key, () -> backend == realty.backend() && backend.createFreehold(id, worldId, finalPrice, authority, finalTitleholder),
                     (success, failure) -> {
                 if (!java.util.Objects.equals(original, WorldGuardBridge.region(level, id))) {
-                    sup.fail(source, MessageKeys.CREATE_ERROR, Placeholder.unparsed("error", "WorldGuard region changed"));
+                    sup.fail(source, errorKey, Placeholder.unparsed("error", "WorldGuard region changed"));
                     return;
                 }
                 if (failure != null || !success || backend != realty.backend()) {
                     if (backend == realty.backend()) rollbackCreatedWorldGuard(created, level, id);
-                    if (failure != null) sup.failError(source, MessageKeys.CREATE_ERROR, failure);
+                    if (failure != null) sup.failError(source, errorKey, failure);
                     else if (backend != realty.backend()) sup.fail(source, MessageKeys.COMMON_BACKEND_UNAVAILABLE);
-                    else sup.fail(source, MessageKeys.CREATE_ALREADY_REGISTERED, Placeholder.unparsed("region", id));
+                    else sup.fail(source, registerExisting ? MessageKeys.REGISTER_FREEHOLD_ALREADY_REGISTERED
+                            : MessageKeys.CREATE_ALREADY_REGISTERED, Placeholder.unparsed("region", id));
                     return;
                 }
                 realty.signs().index().add(id, worldId);
@@ -1267,6 +1278,8 @@ public final class RealtyCommands {
                     realty.regionWork().applyTitle(level, id, backend, finalTitleholder);
                 }
                 realty.profiles().redrawRegion(id, worldId);
+                realty.events().fire(new RealtyEvents.RegionCreated(
+                        new RegionOps.RegionRef(level, worldId, id, original), false, registerExisting));
                 sup.info(source, registerExisting ? MessageKeys.REGISTER_FREEHOLD_SUCCESS : MessageKeys.CREATE_FREEHOLD_SUCCESS,
                         Placeholder.unparsed("region", id));
             });
@@ -1354,42 +1367,45 @@ public final class RealtyCommands {
         ServerLevel level = player.serverLevel();
         UUID worldId = RegionOps.worldId(level);
         WorldGuardBridge.RegionBounds existing = WorldGuardBridge.region(level, id);
-        int[] selection = registerExisting ? null : selectionBox(player);
+        String errorKey = registerExisting ? MessageKeys.REGISTER_RENTAL_ERROR : MessageKeys.CREATE_ERROR;
+        var selection = registerExisting || !RegionOps.worldEditAvailable() ? null
+                : WorldGuardBridge.Creation.from(id, WorldEditBridge.region(player));
+        if (!registerExisting && selection == null) {
+            sup.fail(source, MessageKeys.CREATE_INCOMPLETE_SELECTION);
+            return 0;
+        }
         if (landlordName == null && defaults.leaseholdLandlord() == null) {
             landlordName = realty.config().defaults().leaseholdLandlord();
         }
         sup.resolveForCreation(source, landlordName, defaults.leaseholdLandlord(), landlord -> {
             if (backend != realty.backend() || player.serverLevel() != level
                     || !java.util.Objects.equals(existing, WorldGuardBridge.region(level, id))) {
-                sup.fail(source, MessageKeys.CREATE_ERROR, Placeholder.unparsed("error", "Region or backend changed"));
+                sup.fail(source, errorKey, Placeholder.unparsed("error", "Region or backend changed"));
                 return;
             }
             boolean createdWorldGuard = false;
             if (registerExisting) {
                 if (existing == null) {
-                    sup.fail(source, MessageKeys.CREATE_ERROR,
+                    sup.fail(source, errorKey,
                             Placeholder.unparsed("error", "No WorldGuard region named '" + id + "' exists in this world."));
                     return;
                 }
-                if (cancelled(source, Action.REGISTER, new RegionOps.RegionRef(level, worldId, id, existing), null)) return;
+                if (sup.cancelled(source, Action.REGISTER, new RegionOps.RegionRef(level, worldId, id, existing), null)) return;
             } else {
                 if (existing != null) {
                     sup.fail(source, MessageKeys.CREATE_REGION_EXISTS, Placeholder.unparsed("region", id));
                     return;
                 }
-                int[] box = selection;
-                var bounds = new WorldGuardBridge.RegionBounds(id, box[0], box[1], box[2], box[3], box[4], box[5],
-                        0, null, Set.of(), Set.of());
-                if (cancelled(source, Action.CREATE, new RegionOps.RegionRef(level, worldId, id, bounds), null)) return;
+                if (sup.cancelled(source, Action.CREATE, new RegionOps.RegionRef(level, worldId, id, selection.bounds()), null)) return;
                 try {
-                    if (!WorldGuardBridge.createCuboid(level, id, box[0], box[1], box[2], box[3], box[4], box[5])) {
-                        sup.fail(source, MessageKeys.CREATE_ERROR,
+                    if (!selection.create(level)) {
+                        sup.fail(source, errorKey,
                                 Placeholder.unparsed("error", "WorldGuard could not create region '" + id + "'."));
                         return;
                     }
                     createdWorldGuard = true;
                 } catch (Throwable failure) {
-                    sup.failError(source, MessageKeys.CREATE_ERROR, failure);
+                    sup.failError(source, errorKey, failure);
                     return;
                 }
             }
@@ -1399,53 +1415,26 @@ public final class RealtyCommands {
             realty.regionWork().writes.submit(key, () -> backend == realty.backend() && backend.createLeasehold(id, worldId, finalPrice, durationSeconds, finalMaxRenewals, landlord),
                     (success, failure) -> {
                 if (!java.util.Objects.equals(original, WorldGuardBridge.region(level, id))) {
-                    sup.fail(source, MessageKeys.CREATE_ERROR, Placeholder.unparsed("error", "WorldGuard region changed"));
+                    sup.fail(source, errorKey, Placeholder.unparsed("error", "WorldGuard region changed"));
                     return;
                 }
                 if (failure != null || !success || backend != realty.backend()) {
                     if (backend == realty.backend()) rollbackCreatedWorldGuard(created, level, id);
-                    if (failure != null) sup.failError(source, MessageKeys.CREATE_ERROR, failure);
+                    if (failure != null) sup.failError(source, errorKey, failure);
                     else if (backend != realty.backend()) sup.fail(source, MessageKeys.COMMON_BACKEND_UNAVAILABLE);
-                    else sup.fail(source, MessageKeys.CREATE_ALREADY_REGISTERED, Placeholder.unparsed("region", id));
+                    else sup.fail(source, registerExisting ? MessageKeys.REGISTER_RENTAL_ALREADY_REGISTERED
+                            : MessageKeys.CREATE_ALREADY_REGISTERED, Placeholder.unparsed("region", id));
                     return;
                 }
                 realty.signs().index().add(id, worldId);
                 realty.profiles().redrawRegion(id, worldId);
+                realty.events().fire(new RealtyEvents.RegionCreated(
+                        new RegionOps.RegionRef(level, worldId, id, original), true, registerExisting));
                 sup.info(source, registerExisting ? MessageKeys.REGISTER_RENTAL_SUCCESS : MessageKeys.CREATE_LEASEHOLD_SUCCESS,
                         Placeholder.unparsed("region", id));
             });
         });
         return 1;
-    }
-
-    private boolean cancelled(CommandSourceStack source, Action action, RegionOps.RegionRef region, @Nullable Party buyer) {
-        ServerPlayer actor = source.getPlayer();
-        var event = new RegionActionEvent(action, region, actor == null ? null : actor.getUUID(), buyer);
-        if (!NeoForge.EVENT_BUS.post(event).isCanceled()) return false;
-        sup.fail(source, MessageKeys.COMMON_ACTION_CANCELLED);
-        return true;
-    }
-
-    private int[] selectionBox(ServerPlayer player) {
-        if (RegionOps.worldEditAvailable()) {
-            try {
-                WorldEditBridge.Selection selection = WorldEditBridge.selection(player);
-                if (selection != null) {
-                    return new int[]{selection.minX(), selection.minY(), selection.minZ(),
-                            selection.maxX(), selection.maxY(), selection.maxZ()};
-                }
-            } catch (Throwable ignored) {
-                // fall through to the fallback box
-            }
-        }
-        int size = Math.max(1, realty.config().regions().fallbackBoxSize());
-        int half = size / 2;
-        BlockPos pos = player.blockPosition();
-        int minX = pos.getX() - half;
-        int minZ = pos.getZ() - half;
-        int minY = Math.max(player.serverLevel().getMinBuildHeight(), pos.getY());
-        int maxY = Math.min(player.serverLevel().getMaxBuildHeight() - 1, minY + size - 1);
-        return new int[]{minX, minY, minZ, minX + size - 1, maxY, minZ + size - 1};
     }
 
     private void rollbackCreatedWorldGuard(boolean createdWorldGuard, ServerLevel level, String id) {
@@ -1482,7 +1471,7 @@ public final class RealtyCommands {
                 "delete WorldGuard regions")) {
             return 0;
         }
-        if (cancelled(source, Action.DELETE, ref, null)) return 0;
+        if (sup.cancelled(source, Action.DELETE, ref, null)) return 0;
         boolean removeWorld = includeWorldGuard;
         boolean cleanAccess = !removeWorld && RegionOps.worldGuardAvailable() && ref.bounds() != null;
         record Deletion(int rows, RealtyBackend.PlotAccessState access) {}
@@ -1577,6 +1566,7 @@ public final class RealtyCommands {
         }
         sup.resolveAsync(source, partyArg, PartyType.ALL, null, newHolder -> {
             ServerPlayer player = source.getPlayer();
+            if (sup.cancelled(source, ref, new RegionActionEvent.Transfer(newHolder))) return;
             boolean bypass = Permissions.has(source, "realty.command.transfer.others");
             realty.executors().dbExec().execute(() -> {
                 try {
@@ -1599,6 +1589,7 @@ public final class RealtyCommands {
                                     realty.regionWork().applyTitle(ref.level(), ref.id(), backend, newHolder);
                                 }
                                 realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                                realty.events().fire(new RealtyEvents.TitleTransferred(ref, newHolder));
                                 sup.info(source, MessageKeys.TRANSFER_SUCCESS,
                                         Placeholder.unparsed("region", ref.id()),
                                         Placeholder.unparsed("titleholder", realty.partyNames().display(newHolder)));
@@ -1725,7 +1716,7 @@ public final class RealtyCommands {
                     }
                 }
                 realty.mainThread().execute(() -> {
-                    if (cancelled(source, Action.BUY, ref, buyer)) return;
+                    if (sup.cancelled(source, Action.BUY, ref, buyer)) return;
                     boolean bypass = Permissions.has(source, "realty.bypass.conflict-of-interest");
                     UUID placedBy = player.getUUID();
                     realty.regionWork().submit(ref, backend, () -> {
@@ -1887,7 +1878,7 @@ public final class RealtyCommands {
         if (ref == null) {
             return 0;
         }
-        if (cancelled(source, Action.RENT, ref, null)) return 0;
+        if (sup.cancelled(source, Action.RENT, ref, null)) return 0;
         UUID tenantId = player.getUUID();
         realty.regionWork().mutate(ref, backend, () -> {
             RealtyBackend.RentResult result = backend.rentRegion(ref.id(), ref.worldId(), tenantId);
@@ -1967,7 +1958,7 @@ public final class RealtyCommands {
         if (ref == null) {
             return 0;
         }
-        if (cancelled(source, Action.UNRENT, ref, null)) return 0;
+        if (sup.cancelled(source, Action.UNRENT, ref, null)) return 0;
         UUID tenantId = player.getUUID();
         realty.regionWork().mutate(ref, backend, () -> {
             RealtyBackend.UnrentResult result = backend.unrentRegion(ref.id(), ref.worldId(), tenantId);
@@ -2033,7 +2024,7 @@ public final class RealtyCommands {
         if (ref == null) {
             return 0;
         }
-        if (cancelled(source, Action.EXTEND, ref, null)) return 0;
+        if (sup.cancelled(source, Action.EXTEND, ref, null)) return 0;
         UUID tenantId = player.getUUID();
         realty.regionWork().mutate(ref, backend, () -> {
             RealtyBackend.RenewLeaseholdResult result = backend.renewLeasehold(ref.id(), ref.worldId(), tenantId);
@@ -2061,6 +2052,7 @@ public final class RealtyCommands {
                     }
                     realty.mainThread().execute(() -> {
                         realty.profiles().redrawRegion(ref.id(), ref.worldId());
+                        realty.events().fire(new RealtyEvents.LeaseExtended(ref, tenantId, price));
                         sup.info(source, MessageKeys.EXTEND_SUCCESS,
                                 Placeholder.unparsed("region", ref.id()),
                                 Placeholder.unparsed("price", CurrencyFormatter.format(price)));
@@ -2087,6 +2079,36 @@ public final class RealtyCommands {
     // Offers
     // ---------------------------------------------------------------------------------------------
 
+    @FunctionalInterface
+    private interface PayerAction {
+        void run(ActorContext actor, Party payer, boolean bypassConflict);
+    }
+
+    // Resolve the party before publishing terms. Permission state and cancellable events
+    // belong on the server thread. Membership and the mutation stay on the database executor.
+    private void withPayer(CommandSourceStack source, @Nullable String as, UUID playerId, RegionOps.RegionRef ref,
+                           java.util.function.Function<Party, RegionActionEvent.Proposal> proposal, PayerAction action) {
+        var backend = realty.backend();
+        sup.resolveAsync(source, as, PartyType.ALL, Party.personal(playerId), payer -> {
+            if (backend != realty.backend()) return;
+            if (payer instanceof Party.Personal personal && !personal.playerUuid().equals(playerId)) {
+                sup.fail(source, MessageKeys.BUY_AS_NOT_ANOTHER_PLAYER);
+                return;
+            }
+            if (sup.cancelled(source, ref, proposal.apply(payer))) return;
+            boolean bypassConflict = Permissions.has(source, "realty.bypass.conflict-of-interest");
+            sup.async(source, () -> {
+                ActorContext actor = realty.actors().forRegion(playerId, false, ref, payer);
+                if (as != null && !actor.maySpend(payer)) {
+                    realty.mainThread().execute(() -> sup.fail(source, MessageKeys.BUY_AS_NOT_ALLOWED,
+                            Placeholder.unparsed("party", realty.partyNames().display(payer))));
+                    return;
+                }
+                action.run(actor, payer, bypassConflict);
+            }, null);
+        });
+    }
+
     private int offerSend(CommandContext<CommandSourceStack> ctx, double price, String rawArgs) {
         CommandSourceStack source = ctx.getSource();
         if (!Permissions.require(source, "realty.command.offer.send", "send offers")) {
@@ -2105,40 +2127,9 @@ public final class RealtyCommands {
         if (ref == null) {
             return 0;
         }
-        UUID playerId = player.getUUID();
-        realty.executors().dbExec().execute(() -> {
+        withPayer(source, opts.value("--as"), player.getUUID(), ref,
+                offerer -> new RegionActionEvent.Offer(offerer, price), (actor, offerer, bypassConflict) -> {
             try {
-                Party offerer;
-                ActorContext actor;
-                if (opts.value("--as") != null) {
-                    PartyResolverHolder resolved = resolvePartyForAsync(opts.value("--as"), playerId);
-                    if (resolved.error != null) {
-                        realty.mainThread().execute(() -> {
-                        if (resolved.refusal != null) {
-                            sup.sendRefusal(source, resolved.refusal);
-                        } else {
-                            sup.fail(source, MessageKeys.COMMON_ERROR, Placeholder.unparsed("error",
-                                    resolved.error == null ? "Could not resolve party." : resolved.error));
-                        }
-                    });
-                        return;
-                    }
-                    offerer = resolved.party;
-                    if (offerer instanceof Party.Personal personal && !personal.playerUuid().equals(playerId)) {
-                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.BUY_AS_NOT_ANOTHER_PLAYER));
-                        return;
-                    }
-                    actor = realty.actors().forRegion(playerId, false, ref, offerer);
-                    if (!actor.maySpend(offerer)) {
-                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.BUY_AS_NOT_ALLOWED,
-                                Placeholder.unparsed("party", realty.partyNames().display(offerer))));
-                        return;
-                    }
-                } else {
-                    offerer = Party.personal(playerId);
-                    actor = realty.actors().forRegion(playerId, false, ref, offerer);
-                }
-                boolean bypassConflict = Permissions.has(source, "realty.bypass.conflict-of-interest");
                 RealtyBackend.OfferResult result = backend.placeOffer(ref.id(), ref.worldId(), actor, offerer, price,
                         bypassConflict);
                 FreeholdContractEntity offerFreehold = null;
@@ -2294,6 +2285,63 @@ public final class RealtyCommands {
         return 1;
     }
 
+    private record OfferQuery(UUID seller, UUID world, String region) {}
+
+    private final ExpiringReads<OfferQuery, List<String>> offerNames =
+            new ExpiringReads<>(Clock.systemUTC(), Duration.ofSeconds(5));
+
+    private List<Party> offerers(RealtyBackend backend, RegionOps.RegionRef ref, UUID seller) {
+        ActorContext actor = realty.actors().forRegion(seller, false, ref);
+        return backend.listOfferers(ref.id(), ref.worldId(), actor).stream()
+                .map(RealtyBackend.Placed::party).distinct().toList();
+    }
+
+    // As on Paper, coalesce keystrokes per seller and region. Execution always reads fresh offers.
+    private SuggestionProvider<CommandSourceStack> offerSuggestions(String permission) {
+        return (ctx, builder) -> {
+            var source = ctx.getSource();
+            var player = source.getPlayer();
+            var backend = realty.backend();
+            if (player == null || backend == null || !Permissions.has(source, permission)) return builder.buildFuture();
+            var ref = RegionOps.regionAt(player);
+            if (ref == null) return builder.buildFuture();
+            var query = new OfferQuery(player.getUUID(), ref.worldId(), ref.id());
+            return offerNames.get(query, key -> CompletableFuture.supplyAsync(() ->
+                    offerers(backend, ref, key.seller()).stream().map(party -> party instanceof Party.Personal
+                            ? PartyName.quoteIfNeeded(realty.partyNames().plainName(party))
+                            : OpenOffers.typed(party, realty.partyNames()::plainName)).toList(),
+                    realty.executors().dbExec()), List.of())
+                    .thenCompose(names -> SharedSuggestionProvider.suggest(names, builder));
+        };
+    }
+
+    private void resolveOfferer(CommandSourceStack source, RealtyBackend backend, ServerPlayer player,
+                                RegionOps.RegionRef ref, String typed, java.util.function.Consumer<Party> next) {
+        var parsed = PartyName.parse(typed);
+        if (parsed instanceof PartyRefusal refusal) {
+            sup.sendRefusal(source, refusal);
+            return;
+        }
+        PartyName name = (PartyName) parsed;
+        UUID seller = player.getUUID();
+        sup.async(source, () -> OpenOffers.find(name, offerers(backend, ref, seller), party -> {
+            if (party instanceof Party.Account account && account.kind() == AccountKind.BUSINESS) {
+                return realty.firmStaff().name(account.accountId()).orElseGet(() -> realty.partyNames().plainName(party));
+            }
+            return realty.partyNames().plainName(party);
+        }), match -> {
+            if (player.isRemoved() || backend != realty.backend()) return;
+            if (match.isEmpty()) {
+                sup.resolveAsync(source, typed, name instanceof PartyName.Bare ? PartyType.PLAYERS : PartyType.ALL,
+                        null, next);
+            } else if (match.get() instanceof PartyRefusal refusal) {
+                sup.sendRefusal(source, refusal);
+            } else if (match.get() instanceof PartyResolver.Resolution.Resolved resolved) {
+                next.accept(resolved.party());
+            }
+        });
+    }
+
     private int offerAccept(CommandContext<CommandSourceStack> ctx, String rawArgs) {
         CommandSourceStack source = ctx.getSource();
         if (!Permissions.require(source, "realty.command.offer.accept", "accept offers")) {
@@ -2318,8 +2366,9 @@ public final class RealtyCommands {
         if (ref == null) {
             return 0;
         }
-        sup.resolveAsync(source, offererArg, PartyType.ALL, null, offerer -> {
+        resolveOfferer(source, backend, player, ref, offererArg, offerer -> {
             UUID playerId = player.getUUID();
+            if (sup.cancelled(source, ref, new RegionActionEvent.Accept(offerer))) return;
             realty.executors().dbExec().execute(() -> {
                 try {
                     ActorContext actor = realty.actors().forRegion(playerId, false, ref);
@@ -2382,7 +2431,7 @@ public final class RealtyCommands {
         if (ref == null) {
             return 0;
         }
-        sup.resolveAsync(source, tokens.get(0), PartyType.ALL, null, offerer -> {
+        resolveOfferer(source, backend, player, ref, tokens.get(0), offerer -> {
             UUID playerId = player.getUUID();
             realty.executors().dbExec().execute(() -> {
                 try {
@@ -2692,10 +2741,10 @@ public final class RealtyCommands {
                         case RealtyBackend.PayBidResult.Success success ->
                                 settleInstalment(source, player, backend, economy, ref, true, payer, rounded,
                                         success.newTotal(), success.oldRules(), success.authority(),
-                                        success.titleHolder(), false, success.remaining());
+                                        success.titleHolder(), null, success.remaining());
                         case RealtyBackend.PayBidResult.FullyPaid paid ->
                                 settleInstalment(source, player, backend, economy, ref, true, payer, rounded,
-                                        0, paid.oldRules(), paid.authority(), paid.titleHolder(), true, 0);
+                                        0, paid.oldRules(), paid.authority(), paid.titleHolder(), paid.fees(), 0);
                         case RealtyBackend.PayBidResult.NoPaymentRecord ignored ->
                                 realty.mainThread().execute(() -> sup.fail(source, MessageKeys.PAY_BID_NO_PAYMENT_RECORD,
                                         Placeholder.unparsed("region", ref.id())));
@@ -2722,10 +2771,10 @@ public final class RealtyCommands {
                         case RealtyBackend.PayOfferResult.Success success ->
                                 settleInstalment(source, player, backend, economy, ref, false, payer, rounded,
                                         success.newTotal(), success.oldRules(), success.authority(),
-                                        success.titleHolder(), false, success.remaining());
+                                        success.titleHolder(), null, success.remaining());
                         case RealtyBackend.PayOfferResult.FullyPaid paid ->
                                 settleInstalment(source, player, backend, economy, ref, false, payer, rounded,
-                                        0, paid.oldRules(), paid.authority(), paid.titleHolder(), true, 0);
+                                        0, paid.oldRules(), paid.authority(), paid.titleHolder(), paid.fees(), 0);
                         case RealtyBackend.PayOfferResult.NoPaymentRecord ignored ->
                                 realty.mainThread().execute(() -> sup.fail(source, MessageKeys.PAY_OFFER_NO_PAYMENT_RECORD,
                                         Placeholder.unparsed("region", ref.id())));
@@ -2755,7 +2804,7 @@ public final class RealtyCommands {
     private void settleInstalment(CommandSourceStack source, ServerPlayer player, RealtyBackend backend,
                                   EconomyService economy, RegionOps.RegionRef ref, boolean auction, Party payer,
                                   double amount, double newTotal, boolean oldRules, Party authority,
-                                  @Nullable Party titleHolder, boolean fullyPaid, double remaining) {
+                                  @Nullable Party titleHolder, @Nullable FeeQuote completedSale, double remaining) {
         UUID payerId = player.getUUID();
         try {
             Party recipient;
@@ -2802,7 +2851,7 @@ public final class RealtyCommands {
                         Placeholder.unparsed("error", "Payment taken but the sale ended before it could be recorded.")));
                 return;
             }
-            if (!fullyPaid) {
+            if (completedSale == null) {
                 TagResolver deadline = paymentDeadline(backend, ref, auction, payer);
                 Component message = messages().messageFor(
                         auction ? MessageKeys.PAY_BID_SUCCESS : MessageKeys.PAY_OFFER_SUCCESS,
@@ -2819,7 +2868,8 @@ public final class RealtyCommands {
                     ? backend.finalizeBidPurchase(ref.id(), ref.worldId(), payer)
                     : backend.finalizeOfferPurchase(ref.id(), ref.worldId(), payer);
             if (!finalized) {
-                realty.mainThread().execute(() -> sup.info(source, MessageKeys.PAY_FINALIZE_PENDING,
+                realty.mainThread().execute(() -> sup.info(source,
+                        oldRules ? MessageKeys.PAY_FINALIZE_PENDING_PAID_TO_SELLER : MessageKeys.PAY_FINALIZE_PENDING,
                         Placeholder.unparsed("region", ref.id())));
                 return;
             }
@@ -2837,7 +2887,7 @@ public final class RealtyCommands {
                 }
                 realty.profiles().redrawRegion(ref.id(), ref.worldId());
                 realty.events().fire(new RealtyEvents.OwnershipTransferred(ref, payer, payerId, titleHolder,
-                        auction ? "auction" : "offer"));
+                        auction ? "auction" : "offer", completedSale));
                 sup.info(source, auction ? MessageKeys.PAY_BID_TRANSFER_SUCCESS : MessageKeys.PAY_OFFER_TRANSFER_SUCCESS,
                         Placeholder.unparsed("region", ref.id()));
             });
@@ -2920,6 +2970,8 @@ public final class RealtyCommands {
         double minBid = minBidArg != null ? minBidArg : realty.config().auction().defaultMinBid();
         double minStep = minStepArg != null ? minStepArg : realty.config().auction().defaultMinStep();
         UUID playerId = player.getUUID();
+        var terms = new RegionActionEvent.Auction(minBid, minStep, bidSeconds, paymentSeconds);
+        if (sup.cancelled(source, ref, terms)) return 0;
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = realty.actors().forRegion(playerId, false, ref);
@@ -2927,8 +2979,10 @@ public final class RealtyCommands {
                         bidSeconds, paymentSeconds, minBid, minStep);
                 realty.mainThread().execute(() -> {
                     switch (result) {
-                        case RealtyBackend.CreateAuctionResult.Success ignored ->
-                                sup.info(source, MessageKeys.AUCTION_SUCCESS, Placeholder.unparsed("region", ref.id()));
+                        case RealtyBackend.CreateAuctionResult.Success ignored -> {
+                            realty.events().fire(new RealtyEvents.AuctionCreated(ref, playerId, terms));
+                            sup.info(source, MessageKeys.AUCTION_SUCCESS, Placeholder.unparsed("region", ref.id()));
+                        }
                         case RealtyBackend.CreateAuctionResult.Cancelled ignored ->
                                 sup.fail(source, MessageKeys.COMMON_ACTION_CANCELLED);
                         case RealtyBackend.CreateAuctionResult.NotSanctioned ignored ->
@@ -2964,40 +3018,9 @@ public final class RealtyCommands {
         if (ref == null) {
             return 0;
         }
-        UUID playerId = player.getUUID();
-        realty.executors().dbExec().execute(() -> {
+        withPayer(source, opts.value("--as"), player.getUUID(), ref,
+                bidder -> new RegionActionEvent.Bid(bidder, amount), (actor, bidder, bypassConflict) -> {
             try {
-                Party bidder;
-                ActorContext actor;
-                if (opts.value("--as") != null) {
-                    PartyResolverHolder resolved = resolvePartyForAsync(opts.value("--as"), playerId);
-                    if (resolved.error != null) {
-                        realty.mainThread().execute(() -> {
-                        if (resolved.refusal != null) {
-                            sup.sendRefusal(source, resolved.refusal);
-                        } else {
-                            sup.fail(source, MessageKeys.COMMON_ERROR, Placeholder.unparsed("error",
-                                    resolved.error == null ? "Could not resolve party." : resolved.error));
-                        }
-                    });
-                        return;
-                    }
-                    bidder = resolved.party;
-                    if (bidder instanceof Party.Personal personal && !personal.playerUuid().equals(playerId)) {
-                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.BUY_AS_NOT_ANOTHER_PLAYER));
-                        return;
-                    }
-                    actor = realty.actors().forRegion(playerId, false, ref, bidder);
-                    if (!actor.maySpend(bidder)) {
-                        realty.mainThread().execute(() -> sup.fail(source, MessageKeys.BUY_AS_NOT_ALLOWED,
-                                Placeholder.unparsed("party", realty.partyNames().display(bidder))));
-                        return;
-                    }
-                } else {
-                    bidder = Party.personal(playerId);
-                    actor = realty.actors().forRegion(playerId, false, ref, bidder);
-                }
-                boolean bypassConflict = Permissions.has(source, "realty.bypass.conflict-of-interest");
                 RealtyBackend.BidResult result = backend.performBid(ref.id(), ref.worldId(), actor, bidder, amount,
                         bypassConflict);
                 FeePreview bidPreview = null;
@@ -3247,6 +3270,7 @@ public final class RealtyCommands {
         ServerPlayer onlineInvitee = source.getServer().getPlayerList().getPlayer(inviteeId);
         boolean bypassConflict = onlineInvitee != null
                 && Permissions.has(onlineInvitee.createCommandSourceStack(), "realty.bypass.conflict-of-interest");
+        if (sup.cancelled(source, ref, new RegionActionEvent.Invite(inviteeId))) return 0;
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext inviter = realty.actors().forRegion(playerId, false, ref);
@@ -3258,6 +3282,8 @@ public final class RealtyCommands {
                 realty.mainThread().execute(() -> {
                     switch (result) {
                         case RealtyBackend.InviteAgentResult.Success ignored -> {
+                            realty.events().fire(new RealtyEvents.AgentChanged(ref, RealtyEvents.AgentAction.INVITED,
+                                    inviteeId, playerId));
                             sup.info(source, MessageKeys.AGENT_INVITE_SUCCESS,
                                     Placeholder.unparsed("player", inviteeName),
                                     Placeholder.unparsed("region", ref.id()));
@@ -3323,6 +3349,8 @@ public final class RealtyCommands {
                 realty.mainThread().execute(() -> {
                     switch (result) {
                         case RealtyBackend.AcceptAgentInviteResult.Success success -> {
+                            realty.events().fire(new RealtyEvents.AgentChanged(ref, RealtyEvents.AgentAction.ACCEPTED,
+                                    playerId, playerId));
                             if (ref.bounds() != null) {
                                 RegionOps.addMember(ref.level(), ref.id(), playerId);
                             }
@@ -3375,6 +3403,8 @@ public final class RealtyCommands {
                 realty.mainThread().execute(() -> {
                     switch (result) {
                         case RealtyBackend.RejectAgentInviteResult.Success success -> {
+                            realty.events().fire(new RealtyEvents.AgentChanged(ref, RealtyEvents.AgentAction.REJECTED,
+                                    playerId, playerId));
                             sup.info(source, MessageKeys.AGENT_INVITE_REJECT_SUCCESS,
                                     Placeholder.unparsed("region", ref.id()));
                             realty.notifications().notifyParty(Party.personal(success.inviterId()), ref,
@@ -3435,6 +3465,8 @@ public final class RealtyCommands {
                 realty.mainThread().execute(() -> {
                     switch (result) {
                         case RealtyBackend.WithdrawAgentInviteResult.Success ignored -> {
+                            realty.events().fire(new RealtyEvents.AgentChanged(ref, RealtyEvents.AgentAction.WITHDRAWN,
+                                    inviteeId, playerId));
                             sup.info(source, MessageKeys.AGENT_INVITE_WITHDRAW_SUCCESS,
                                     Placeholder.unparsed("player", inviteeName),
                                     Placeholder.unparsed("region", ref.id()));
@@ -3499,6 +3531,8 @@ public final class RealtyCommands {
                         if (ref.bounds() != null) {
                             RegionOps.removeMember(ref.level(), ref.id(), auctioneerId);
                         }
+                        realty.events().fire(new RealtyEvents.AgentChanged(ref, RealtyEvents.AgentAction.REMOVED,
+                                auctioneerId, playerId));
                         sup.info(source, MessageKeys.AGENT_REMOVE_SUCCESS,
                                 Placeholder.unparsed("player", targetName),
                                 Placeholder.unparsed("region", ref.id()));

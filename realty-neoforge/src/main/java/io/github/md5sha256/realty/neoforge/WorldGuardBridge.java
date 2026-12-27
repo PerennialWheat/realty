@@ -18,6 +18,7 @@ import com.sk89q.worldguard.protection.regions.ProtectedCuboidRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedPolygonalRegion;
 import com.sk89q.worldguard.protection.regions.ProtectedRegion;
 import de.kuro.worldguard.api.WorldGuardNeoForge;
+import io.github.md5sha256.realty.command.util.SubregionSelectionValidator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -82,26 +83,25 @@ public final class WorldGuardBridge {
         return best == null ? null : bounds(best);
     }
 
-    public static boolean createCuboid(ServerLevel level, String id, int minX, int minY, int minZ,
-                                       int maxX, int maxY, int maxZ) throws Exception {
-        RegionManager manager = manager(level);
-        if (manager == null) {
-            return false;
+    /** Capture the actual shape before async party resolution can change the selection. */
+    record Creation(ProtectedRegion region) {
+        static @Nullable Creation from(String id, com.sk89q.worldedit.regions.@Nullable Region selection) {
+            if (selection == null) return null;
+            return new Creation(SubregionSelectionValidator.toProtectedRegion(id, selection).orElseGet(() ->
+                    new ProtectedCuboidRegion(id, selection.getMinimumPoint(), selection.getMaximumPoint())));
         }
-        if (manager.getRegion(id) != null) {
-            return false;
+
+        RegionBounds bounds() {
+            return WorldGuardBridge.bounds(region);
         }
-        int ax = Math.min(minX, maxX);
-        int ay = Math.min(minY, maxY);
-        int az = Math.min(minZ, maxZ);
-        int bx = Math.max(minX, maxX);
-        int by = Math.max(minY, maxY);
-        int bz = Math.max(minZ, maxZ);
-        ProtectedCuboidRegion region = new ProtectedCuboidRegion(id,
-                BlockVector3.at(ax, ay, az), BlockVector3.at(bx, by, bz));
-        manager.addRegion(region);
-        manager.save();
-        return true;
+
+        boolean create(ServerLevel level) throws Exception {
+            RegionManager manager = manager(level);
+            if (manager == null || manager.getRegion(region.getId()) != null) return false;
+            manager.addRegion(region);
+            manager.save();
+            return true;
+        }
     }
 
     public static boolean remove(ServerLevel level, String id) throws Exception {
@@ -499,12 +499,12 @@ public final class WorldGuardBridge {
         return true;
     }
 
-    private static RegionBounds bounds(ProtectedRegion region) {
+    static RegionBounds bounds(ProtectedRegion region) {
         BlockVector3 min = region.getMinimumPoint();
         BlockVector3 max = region.getMaximumPoint();
         ProtectedRegion parent = region.getParent();
         return new RegionBounds(region.getId(),
-                min.getX(), min.getY(), min.getZ(), max.getX(), max.getY(), max.getZ(),
+                min.x(), min.y(), min.z(), max.x(), max.y(), max.z(),
                 region.getPriority(), parent == null ? null : parent.getId(),
                 Set.copyOf(region.getOwners().getUniqueIds()),
                 Set.copyOf(region.getMembers().getUniqueIds()));

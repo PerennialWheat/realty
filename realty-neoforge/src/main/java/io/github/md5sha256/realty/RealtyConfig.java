@@ -65,9 +65,6 @@ public final class RealtyConfig {
                           double defaultMinStep) {
     }
 
-    public record Regions(int fallbackBoxSize) {
-    }
-
     /** Configurate serializer for MiniMessage {@link Component} values (tags' display names). */
     public static final class ComponentSerializer implements TypeSerializer<Component> {
         public static final ComponentSerializer INSTANCE = new ComponentSerializer();
@@ -129,7 +126,6 @@ public final class RealtyConfig {
     private volatile Defaults defaults;
     private volatile boolean holdingEnabled;
     private volatile Auction auction;
-    private volatile Regions regions;
     private volatile int sweepIntervalTicks;
     private volatile Settings settings;
     private volatile RegionProfileSettings regionProfileSettings;
@@ -211,7 +207,6 @@ public final class RealtyConfig {
                 auc.node("default-min-bid").getDouble(100.0),
                 auc.node("default-min-step").getDouble(10.0)
         );
-        this.regions = new Regions(Math.max(1, root.node("regions", "fallback-box-size").getInt(10)));
         this.sweepIntervalTicks = Math.max(0, root.node("settlement", "sweep-interval-ticks").getInt(200));
 
         ConfigurationNode settingsRoot = merged("settings.yml", ConfigDefaults::mergeTopLevelKeys);
@@ -275,10 +270,6 @@ public final class RealtyConfig {
 
     public @NotNull Auction auction() {
         return auction;
-    }
-
-    public @NotNull Regions regions() {
-        return regions;
     }
 
     public int sweepIntervalTicks() {

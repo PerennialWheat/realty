@@ -5,6 +5,8 @@ import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import io.github.md5sha256.realty.Realty;
 import io.github.md5sha256.realty.api.ActorContext;
+import io.github.md5sha256.realty.event.RegionActionEvent;
+import net.neoforged.neoforge.common.NeoForge;
 import io.github.md5sha256.realty.api.Party;
 import io.github.md5sha256.realty.api.RealtyBackend;
 import io.github.md5sha256.realty.localisation.MessageContainer;
@@ -54,6 +56,23 @@ final class RealtyCommandSupport {
 
     MessageContainer messages() {
         return realty.messages();
+    }
+
+    boolean cancelled(CommandSourceStack source, RegionActionEvent.Action action, RegionOps.RegionRef region, @Nullable Party buyer) {
+        ServerPlayer actor = source.getPlayer();
+        var event = new RegionActionEvent(action, region, actor == null ? null : actor.getUUID(), buyer);
+        return cancelled(source, event);
+    }
+
+    boolean cancelled(CommandSourceStack source, RegionOps.RegionRef region, RegionActionEvent.Proposal proposal) {
+        var player = source.getPlayer();
+        return cancelled(source, new RegionActionEvent(region, player == null ? null : player.getUUID(), proposal));
+    }
+
+    private boolean cancelled(CommandSourceStack source, RegionActionEvent event) {
+        if (!NeoForge.EVENT_BUS.post(event).isCanceled()) return false;
+        fail(source, MessageKeys.COMMON_ACTION_CANCELLED);
+        return true;
     }
 
     void info(CommandSourceStack source, String key, TagResolver... placeholders) {

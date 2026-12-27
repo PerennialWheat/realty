@@ -5,6 +5,7 @@ import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
+import io.github.md5sha256.realty.event.RegionActionEvent;
 import io.github.md5sha256.realty.Realty;
 import io.github.md5sha256.realty.access.PlotAccessName;
 import io.github.md5sha256.realty.api.ActorContext;
@@ -625,6 +626,7 @@ final class RealtyAdminCommands {
                 routed -> {
                     RealtyBackend backend = realty.backend();
                     if (routed.outcome() instanceof SetRouting.Outcome.ApplyNow) {
+                        if (sup.cancelled(source, ref, new RegionActionEvent.Price(price))) return;
                         RealtyBackend.SetPriceResult result = backend.setPrice(ref.id(), ref.worldId(), price,
                                 routed.actor(), routed.vacantOnly());
                         handleSetPrice(source, ref, price, result);
@@ -639,6 +641,7 @@ final class RealtyAdminCommands {
                                 RealtyBackend.SetPriceResult result) {
         switch (result) {
             case RealtyBackend.SetPriceResult.Success ignored -> {
+                realty.events().fire(new RealtyEvents.PriceChanged(ref, price));
                 realty.profiles().redrawRegion(ref.id(), ref.worldId());
                 sup.info(source, MessageKeys.SET_PRICE_SUCCESS,
                         Placeholder.unparsed("price", CurrencyFormatter.format(price)),
@@ -780,6 +783,7 @@ final class RealtyAdminCommands {
     private void propose(CommandSourceStack source, RegionOps.RegionRef ref, Routed routed,
                          @Nullable Double price, @Nullable Long durationSeconds, @Nullable Integer maxExtensions) {
         RealtyBackend backend = realty.backend();
+        if (sup.cancelled(source, ref, new RegionActionEvent.Modification(price, durationSeconds, maxExtensions))) return;
         RealtyBackend.ProposeModificationResult result = backend.proposeModification(ref.id(), ref.worldId(),
                 routed.actor(), price, durationSeconds, maxExtensions);
         switch (result) {
@@ -856,6 +860,7 @@ final class RealtyAdminCommands {
                             boolean vacant = routed.lease() != null && routed.lease().tenantId() == null;
                             switch (result) {
                                 case RealtyBackend.SetLandlordResult.Success success -> {
+                                    realty.events().fire(new RealtyEvents.LandlordSet(ref, newLandlord));
                                     if (vacant && ref.bounds() != null) RegionOps.syncOwner(ref.level(), ref.id(), null);
                                     realty.profiles().redrawRegion(ref.id(), ref.worldId());
                                     sup.info(source, MessageKeys.SET_LANDLORD_SUCCESS,
@@ -923,12 +928,14 @@ final class RealtyAdminCommands {
                             sup.fail(source, MessageKeys.SET_RENTED_NEEDS_NOW, Placeholder.unparsed("region", ref.id()));
                             return;
                         }
+                        if (sup.cancelled(source, ref, new RegionActionEvent.Transfer(finalHolder))) return;
                         changeHolder(source, ref, backend, () ->
                                 backend.setTitleHolder(ref.id(), ref.worldId(),
                                         finalHolder, routed.actor()),
                                 RealtyBackend.SetTitleHolderResult.Success.class, result -> {
                             switch (result) {
                                 case RealtyBackend.SetTitleHolderResult.Success success -> {
+                                    realty.events().fire(new RealtyEvents.TitleTransferred(ref, finalHolder));
                                     if (ref.bounds() != null) {
                                         realty.regionWork().applyTitle(ref.level(), ref.id(), backend, finalHolder);
                                     }
@@ -996,6 +1003,7 @@ final class RealtyAdminCommands {
                                 RealtyBackend.SetTenantResult.Success.class, result -> {
                             switch (result) {
                                 case RealtyBackend.SetTenantResult.Success success -> {
+                                    realty.events().fire(new RealtyEvents.TenantSet(ref, finalTenantId));
                                     if (ref.bounds() != null) {
                                         RegionOps.syncOwner(ref.level(), ref.id(), finalTenantId);
                                     }
@@ -1127,6 +1135,7 @@ final class RealtyAdminCommands {
                             RealtyBackend.SetTitleHolderResult.Success.class, result -> {
                         switch (result) {
                             case RealtyBackend.SetTitleHolderResult.Success ignored -> {
+                                realty.events().fire(new RealtyEvents.TitleTransferred(ref, null));
                                 if (ref.bounds() != null) {
                                     realty.regionWork().applyTitle(ref.level(), ref.id(), backend, null);
                                 }
@@ -1173,6 +1182,7 @@ final class RealtyAdminCommands {
                             RealtyBackend.SetTenantResult.Success.class, result -> {
                         switch (result) {
                             case RealtyBackend.SetTenantResult.Success ignored -> {
+                                realty.events().fire(new RealtyEvents.TenantSet(ref, null));
                                 if (ref.bounds() != null) {
                                     RegionOps.syncOwner(ref.level(), ref.id(), null);
                                 }
@@ -1413,6 +1423,7 @@ final class RealtyAdminCommands {
         }
         UUID playerId = player.getUUID();
         long noticeSeconds = immediate ? 0L : realty.config().settings().terminationNoticeSeconds();
+        if (sup.cancelled(source, ref, new RegionActionEvent.Termination(immediate))) return 0;
         realty.executors().dbExec().execute(() -> {
             try {
                 boolean bypass = Permissions.has(source, "realty.command.terminate.others");
@@ -1662,6 +1673,7 @@ final class RealtyAdminCommands {
         ServerPlayer player = source.getPlayer();
         UUID playerId = player == null ? null : player.getUUID();
         boolean bypass = Permissions.has(source, "realty.command.rename.others");
+        if (sup.cancelled(source, ref, new RegionActionEvent.Rename(newName))) return 0;
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = playerId == null ? ActorContext.console()
@@ -1823,6 +1835,7 @@ final class RealtyAdminCommands {
                         return;
                     }
                     long oldVolume = SubregionSelectionValidator.blockVolume(oldRegion);
+                    if (sup.cancelled(source, ref, new RegionActionEvent.Redefine(WorldGuardBridge.bounds(replacement)))) return;
                     WorldGuardBridge.RenameResult wg = WorldGuardBridge.redefine(ref.level(), ref.id(), replacement);
                     if (!wg.ok()) {
                         sup.fail(source, MessageKeys.REDEFINE_UNSUPPORTED_REGION, Placeholder.unparsed("region", ref.id()));
@@ -1855,28 +1868,6 @@ final class RealtyAdminCommands {
             }
         });
         return 1;
-    }
-
-    private int[] selectionBox(ServerPlayer player) {
-        if (RegionOps.worldEditAvailable()) {
-            try {
-                WorldEditBridge.Selection selection = WorldEditBridge.selection(player);
-                if (selection != null) {
-                    return new int[]{selection.minX(), selection.minY(), selection.minZ(),
-                            selection.maxX(), selection.maxY(), selection.maxZ()};
-                }
-            } catch (Throwable ignored) {
-                // fall through
-            }
-        }
-        int size = Math.max(1, realty.config().regions().fallbackBoxSize());
-        int half = size / 2;
-        var pos = player.blockPosition();
-        int minX = pos.getX() - half;
-        int minZ = pos.getZ() - half;
-        int minY = Math.max(player.serverLevel().getMinBuildHeight(), pos.getY());
-        int maxY = Math.min(player.serverLevel().getMaxBuildHeight() - 1, minY + size - 1);
-        return new int[]{minX, minY, minZ, minX + size - 1, maxY, minZ + size - 1};
     }
 
     private int sync(CommandContext<CommandSourceStack> ctx) {
@@ -2068,6 +2059,8 @@ final class RealtyAdminCommands {
             return 0;
         }
         UUID playerId = player.getUUID();
+        var terms = new RegionActionEvent.Fee(side, percent, opts.authority);
+        if (sup.cancelled(source, ref, terms)) return 0;
         realty.executors().dbExec().execute(() -> {
             try {
                 ActorContext actor = realty.actors().forRegion(playerId, false, ref);
@@ -2076,6 +2069,8 @@ final class RealtyAdminCommands {
                 realty.mainThread().execute(() -> {
                     switch (result) {
                         case RealtyBackend.SetFeeResult.Success success -> {
+                            realty.events().fire(new RealtyEvents.FeeChanged(ref, success.recipient(),
+                                    terms, success.needsApproval()));
                             String recipient = realty.partyNames().display(success.recipient());
                             sup.info(source, success.needsApproval() ? MessageKeys.FEE_SET_AWAITING_APPROVAL : MessageKeys.FEE_SET,
                                     Placeholder.unparsed("region", ref.id()),
@@ -2142,8 +2137,10 @@ final class RealtyAdminCommands {
                 RealtyBackend.RemoveFeeResult result = backend.removeFee(ref.id(), ref.worldId(), actor, opts.authority);
                 realty.mainThread().execute(() -> {
                     switch (result) {
-                        case RealtyBackend.RemoveFeeResult.Success ignored ->
-                                sup.info(source, MessageKeys.FEE_REMOVED, Placeholder.unparsed("region", ref.id()));
+                        case RealtyBackend.RemoveFeeResult.Success ignored -> {
+                            realty.events().fire(new RealtyEvents.FeeRemoved(ref, playerId, opts.authority));
+                            sup.info(source, MessageKeys.FEE_REMOVED, Placeholder.unparsed("region", ref.id()));
+                        }
                         case RealtyBackend.RemoveFeeResult.NoFreehold ignored ->
                                 sup.fail(source, MessageKeys.FEE_NO_FREEHOLD, Placeholder.unparsed("region", ref.id()));
                         case RealtyBackend.RemoveFeeResult.NoFee ignored ->
@@ -2232,11 +2229,13 @@ final class RealtyAdminCommands {
                             : backend.rejectFee(ref.id(), ref.worldId(), actor, recipient);
                     realty.mainThread().execute(() -> {
                         switch (result) {
-                            case RealtyBackend.ResolveFeeResult.Success success ->
-                                    sup.info(source, approve ? MessageKeys.FEE_APPROVED : MessageKeys.FEE_REJECTED,
+                            case RealtyBackend.ResolveFeeResult.Success success -> {
+                                realty.events().fire(new RealtyEvents.FeeResolved(ref, recipient, success.percent(), approve));
+                                sup.info(source, approve ? MessageKeys.FEE_APPROVED : MessageKeys.FEE_REJECTED,
                                             Placeholder.unparsed("percent", FeeQuoteFormatter.percent(success.percent())),
                                             Placeholder.unparsed("recipient", realty.partyNames().display(recipient)),
                                             Placeholder.unparsed("region", ref.id()));
+                            }
                             case RealtyBackend.ResolveFeeResult.NoFreehold ignored ->
                                     sup.fail(source, MessageKeys.FEE_NO_FREEHOLD, Placeholder.unparsed("region", ref.id()));
                             case RealtyBackend.ResolveFeeResult.NotSeller ignored ->
@@ -2298,6 +2297,7 @@ final class RealtyAdminCommands {
             return 0;
         }
         UUID playerId = player.getUUID();
+        if (sup.cancelled(source, ref, new RegionActionEvent.Levy(levyName, opts.all))) return 0;
         realty.executors().dbExec().execute(() -> {
             try {
                 FreeholdContractEntity freehold = backend.getFreeholdContract(ref.id(), ref.worldId());
@@ -2322,6 +2322,7 @@ final class RealtyAdminCommands {
                     String authorityName = realty.partyNames().display(authority);
                     switch (result) {
                         case RealtyBackend.SetLevyResult.Success success -> {
+                            realty.events().fire(new RealtyEvents.LevyChanged(ref, authority, levyName, opts.all));
                             String key = levyName != null
                                     ? (opts.all ? MessageKeys.LEVY_SET_ALL : MessageKeys.LEVY_SET)
                                     : (opts.all ? MessageKeys.LEVY_CLEARED_ALL : MessageKeys.LEVY_CLEARED);
