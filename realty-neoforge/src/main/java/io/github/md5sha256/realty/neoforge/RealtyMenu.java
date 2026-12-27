@@ -1,5 +1,6 @@
 package io.github.md5sha256.realty.neoforge;
 
+import io.paradaux.hibernia.framework.menu.ChestLayout;
 import io.paradaux.hibernia.framework.menu.ChestScreen;
 import io.paradaux.hibernia.framework.menu.TextPrompt;
 import java.util.LinkedHashSet;
@@ -57,7 +58,9 @@ abstract class RealtyMenu {
             String tag = choices.get(i);
             boolean yes = tags.contains(tag);
             boolean no = excluded.contains(tag);
-            button(menu, i % 27, yes ? Items.LIME_DYE : no ? Items.RED_DYE : Items.GRAY_DYE,
+            int row = i / 9;
+            int slot = 9 * (row % 3) + ChestLayout.column(i % 9, Math.min(9, choices.size() - row * 9));
+            button(menu, slot, yes ? Items.LIME_DYE : no ? Items.RED_DYE : Items.GRAY_DYE,
                     (yes ? "+ " : no ? "- " : "") + tag,
                     yes && search ? "Click to exclude" : yes || no ? "Click to clear" : "Click to include", () -> {
                         if (yes) {

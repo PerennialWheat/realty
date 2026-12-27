@@ -3,6 +3,7 @@ package io.github.md5sha256.realty.neoforge;
 import io.github.md5sha256.realty.api.CurrencyFormatter;
 import io.github.md5sha256.realty.database.entity.OccupancyFilter;
 import io.github.md5sha256.realty.database.entity.SearchResultEntity;
+import io.paradaux.hibernia.framework.menu.ChestLayout;
 import io.paradaux.hibernia.framework.menu.ChestScreen;
 import java.util.List;
 import java.util.function.BiConsumer;
@@ -71,11 +72,16 @@ final class RegionSearchMenu extends RealtyMenu {
         loading = null;
         var menu = new ChestScreen(3, Component.literal(entries.isEmpty() ? "No matching regions"
                 : "Regions " + page + " / " + pages));
-        int slot = 0;
-        for (var row : entries) {
+        // Ten results fit in two rows of five. Split shorter pages evenly.
+        int firstRow = (entries.size() + 1) / 2;
+        if (entries.size() <= 5) firstRow = entries.size();
+        for (int i = 0; i < entries.size(); i++) {
+            var row = entries.get(i);
+            int slot = i < firstRow ? ChestLayout.column(i, firstRow)
+                    : 9 + ChestLayout.column(i - firstRow, entries.size() - firstRow);
             String price = row.price() == null ? "-" : CurrencyFormatter.format(row.price());
             String term = row.durationSeconds() == null ? "" : " / " + row.durationSeconds() + "s";
-            button(menu, slot++, row.durationSeconds() == null ? Items.BRICKS : Items.OAK_DOOR,
+            button(menu, slot, row.durationSeconds() == null ? Items.BRICKS : Items.OAK_DOOR,
                     row.worldGuardRegionId(), row.contractType() + "  " + price + term, () -> {
                         menu.close();
                         info.accept(row);
