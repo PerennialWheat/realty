@@ -1,5 +1,7 @@
 # Realty Plan Extension
 
+> **Paper only.** This extension is outside the NeoForge build. Use the [Realty web companion](../realty-web/README.md) for the property website.
+
 A [Plan](https://github.com/plan-player-analytics/Plan) DataExtension plugin that exposes Realty real estate data to Plan's analytics dashboard.
 
 ## Requirements

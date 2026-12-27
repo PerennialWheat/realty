@@ -11,6 +11,21 @@ browser front end for it.
 
 ## Two ways to deploy
 
+Build from the **Realty repository root** with Java 21 and the parent economy
+checkout. Run the matching [NeoForge mod](../realty-neoforge/README.md) first
+to migrate the schema. This site is a separate process from Economy Explorer.
+
+```sh
+sh gradlew :realty-web:realty-web-dist:shadowJar :realty-web:realty-explorer:check
+```
+
+Use the same database as `config/realty/config.yml`. For live geometry and
+name lookup, configure a private `config/realty/query-service.yml`, run
+`/realty module reload query-service`, then supply `REALTY_REST_MODULE_URL`
+and `REALTY_REST_MODULE_SECRET` to the JVM. Use a distinct port if economy
+REST already listens on 8080. Verify `/v1/health`, `/v1/worlds` and a known
+region. The query secret must never appear in browser `config.json`.
+
 Pick one. The same explorer bundle works in both — it asks for `/config.json`, and
 falls back to same-origin when there is none.
 
@@ -23,7 +38,7 @@ falls back to same-origin when there is none.
 REALTY_DB_URL=mariadb://db:3306/realty \
 REALTY_DB_USERNAME=realty \
 REALTY_DB_PASSWORD=... \
-  java -jar realty-web-dist-all.jar
+  java -jar realty-web/realty-web-dist/build/libs/realty-web-dist-*-all.jar
 ```
 
 No CORS to configure and no `config.json` needed to find the API: the browser only ever

@@ -26,6 +26,13 @@ supplies Treasury, Business, WorldGuard, WorldEdit and LuckPerms classes.
 
 ## Installation and configuration
 
+Prepare `config/realty/config.yml` from [the template](src/main/resources/config.yml)
+before the first start. Replace the database placeholder. An empty `database.url`
+uses the host, port and database fields. For the complete setup use Java 21,
+NeoForge 21.1.268, WorldEdit 7.3.8, the NeoForge WorldGuard 7.0.12 port and
+LuckPerms NeoForge 5.4.150. Soft dependencies in the mod descriptor still
+matter for region creation, permissions and integration tests.
+
 Drop `realty-neoforge/build/libs/realty-1.0.0-neoforge.jar` into the server's `mods/` directory next to Treasury,
 WorldGuard, WorldEdit (and optionally Business and LuckPerms). `META-INF/neoforge.mods.toml`
 declares `treasury` as required and `business`, `worldguard`, `worldedit`, `luckperms` as optional
@@ -41,7 +48,7 @@ On first start Realty creates `config/realty/` from the bundled templates:
 - `settings.yml`, `fees.yml`, `taxes.yml`, `profiles.yml`, `region-tags.yml`, `messages.yml` — the
   upstream Realty operator files, seeded once and merged with new keys on load. Reference copies of
   the shipped defaults are written to `config/realty/defaults/`.
-- `migrations/` — the 25 backend SQL migrations copied from the jar (existing files are left alone).
+- `migrations/` — the backend SQL migrations copied from the jar (existing files are left alone).
 
 `settings.yml` default parties must resolve (e.g. `default-freehold-authority: { name: DCGovernment,
 type: government }`); the legacy `config.yml` `defaults` strings are used as a fallback for optional
@@ -53,6 +60,30 @@ create arguments and for party resolution when a settings default is not resolve
 tables) and `connectionCollation=utf8mb4_unicode_ci` (the driver default `utf8mb4_general_ci`
 otherwise breaks the activity feed's UNION against `utf8mb4_unicode_ci` tables). Explicit values in
 `database.url` are left untouched.
+
+## First region
+
+1. In the server console, verify the government accounts configured under
+   `default-freehold-authority` and `default-leasehold-landlord` in `settings.yml`.
+   A fresh database lacks the shipped `GovSecurity` name. Either run
+   `gov account create GovSecurity` once or select an existing government
+   account for both defaults. Run `realty reload` and check the log.
+2. In game, on a test world, complete a WorldEdit selection and use
+   `/realty create freehold demo --price 100`. For an existing WorldGuard
+   region, use `/realty register freehold demo --price 100` instead.
+   The region ID immediately follows the type. Check `/realty info demo`.
+3. Run `/realty search` from a second account or use
+   `/realty search results --freehold --max-price 100`. Review the authority,
+   fee quote and purchase account before accepting a purchase.
+4. Use `/realty history demo` to verify activity. For a **vacant test region**
+   `/realty delete demo` removes the registration. Adding `true` also removes
+   the WorldGuard region and needs separate permission. Never use `--force`
+   to bypass occupancy as routine cleanup.
+
+For plots held by groups use LuckPerms and verify `/realty group list`.
+Check `/realty module list` and preserve `pending-notifications.json` when
+moving servers. Treasury's `Realty Holding` SYSTEM account handles instalments.
+The Elements item auction journal and `/shop deliveries` do not settle land sales.
 
 ## Web explorer (`realty-web`)
 
@@ -70,7 +101,7 @@ REALTY_DB_USERNAME=treasury REALTY_DB_PASSWORD=... \
 REALTY_REST_HOST=127.0.0.1 REALTY_REST_PORT=8080 \
 REALTY_REST_MODULE_URL=http://127.0.0.1:8123 \
 REALTY_REST_MODULE_SECRET=the-same-secret \
-java -jar realty-web-dist-2.7.1-SNAPSHOT-all.jar
+java -jar realty-web/realty-web-dist/build/libs/realty-web-dist-*-all.jar
 ```
 
 `MariaDatabase` adds `connectionCollation=utf8mb4_unicode_ci` when absent, so the activity feed
@@ -115,7 +146,7 @@ defaults are read directly from the original resource directories.
 
 ## Implemented
 
-- **Backend**: full copied Realty 2.7.0 backend (`RealtyBackendImpl`, MyBatis 3.6 mappers,
+- **Backend**: shared Realty backend (`RealtyBackendImpl`, MyBatis 3.6 mappers,
   migrations V1–V25, fees/levies, plot access, succession, schematics).
 - **Parties**: `PartyName` grammar and `PartyResolver` (players, government/business/system
   accounts by name or `#id`, mapped groups, archived/authorization/type checks, holding-account
@@ -170,8 +201,7 @@ defaults are read directly from the original resource directories.
   and marks deletion for the sweep); `subregion delete cancel`; `subregion redefine`.
 - **Rename/redefine**: `/realty rename <region> <name>` (DB + WorldGuard rename, sign/profile
   refresh, capture cooldown moved to the new name, grouped-profile warning, tenant notification);
-  `/realty redefine <region>` and `/realty subregion redefine <region>` require a WorldEdit
-  selection and validate same shape, minimum subregion volume, parent containment, sibling overlap,
+  `/realty redefine <region>` uses WorldEdit. `/realty subregion redefine <region>` uses the Realty wand and accepts `--floor` and `--ceiling`. Applicable checks include shape, minimum subregion volume, parent containment, sibling overlap,
   child containment and in-flight captures; capture removal and occupant notification.
 - **Notifications**: `NotificationService` delivers counterparty notices from lifecycle events
   (buy, offer/auction won, outbid, cancellations, payment expiries/refunds, sale proceeds/fees,

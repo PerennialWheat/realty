@@ -1,4 +1,9 @@
 **NeoForge branch** — Start with [the Java 21 build instructions](realty-neoforge/README.md).
+
+Use the [operator and player examples](realty-neoforge/README.md#first-region)
+and [web companion guide](realty-web/README.md). The parent economy checkout
+pins this revision. See its [full command reference](https://github.com/PerennialWheat/hibernia-economy/blob/neoforge/economy-explorer/docs/reference/realty.md)
+and [installation order](https://github.com/PerennialWheat/hibernia-economy/blob/neoforge/NEOFORGE-DEPLOY.md).
 The Paper modules below remain as upstream references.
 
 # Realty

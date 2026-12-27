@@ -5,12 +5,12 @@ world and player data as JSON for consumers outside the Minecraft server -- dash
 bots, web front ends -- without granting them database access.
 
 `realty-rest` never runs migrations and never writes. It expects a database that
-`realty-paper` has already created and migrated, at **exactly** the schema version this
+`realty-neoforge` has already created and migrated, at **exactly** the schema version this
 build was compiled against. A newer schema may have changed the meaning of a column it
 reads; an older one may be missing a table it depends on. It refuses to start in either
 case rather than fail later at request time, and the message names which side is behind.
 
-In practice this means `realty-rest` and `realty-paper` are upgraded together.
+In practice this means `realty-rest` and `realty-neoforge` are upgraded together.
 
 Configuration is **entirely** via environment variables. There is no config file and
 nothing is templated onto disk -- this is deliberate, since both deployment targets
@@ -39,7 +39,7 @@ The resolved configuration (secrets redacted) is logged once at startup.
 ### Enrichment
 
 The last three variables point this service at a query-service module running
-inside the Paper process. When configured, it supplies a region's `dimensions`
+inside the NeoForge server. When configured, it supplies a region's `dimensions`
 (in `/v1/region` responses) and every player `name` (in `/v1/region` and
 `/v1/players/regions` responses), and resolves the name form of every `player`
 parameter, plus `/v1/players/lookup`. Without it -- or if it stops answering --
@@ -239,22 +239,26 @@ curl -s http://localhost:8080/v1/openapi.json
 
 ### 1. Plain jar
 
+Run from the Realty repository root with Java 21. Set the connection values for the schema migrated by the [mod](../../realty-neoforge/README.md). Use the [combined distribution](../README.md) if this JVM should also serve the website.
+
 ```bash
-./gradlew :realty-rest:shadowJar
+./gradlew :realty-web:realty-rest:shadowJar
 REALTY_DB_URL="mariadb://localhost:3306/realty" \
 REALTY_DB_USERNAME=realty \
-REALTY_DB_PASSWORD=realty \
-java -jar realty-rest/build/libs/realty-rest-*-all.jar
+REALTY_DB_PASSWORD="${REALTY_DB_PASSWORD:?set the read-only password}" \
+java -jar realty-web/realty-rest/build/libs/realty-rest-*-all.jar
 ```
 
 ### 2. Docker
+
+> The packaging and publication examples below describe upstream infrastructure. Supply a locally built, matching NeoForge artifact. Verify paths in the image build before using any upstream image or release URL.
 
 ```bash
 docker build -t realty-rest -f realty-rest/Dockerfile .
 docker run --rm -p 8080:8080 \
   -e REALTY_DB_URL="mariadb://host.docker.internal:3306/realty" \
   -e REALTY_DB_USERNAME=realty \
-  -e REALTY_DB_PASSWORD=realty \
+  -e REALTY_DB_PASSWORD="${REALTY_DB_PASSWORD:?set the read-only password}" \
   realty-rest
 ```
 
@@ -296,7 +300,7 @@ docker compose down
 ```
 
 To point the API at a database you already manage -- a remote host, or one
-`realty-paper` has already migrated -- instead of the bundled empty one, set
+`realty-neoforge` has already migrated -- instead of the bundled empty one, set
 `REALTY_DB_URL` in `.env` to that database's address and skip starting the
 bundled `mariadb` service:
 
@@ -310,7 +314,7 @@ otherwise start the bundled database anyway even though nothing points at it.
 This is a separate file from `compose.dev.yml`, which exists only for
 `./gradlew runServer` and is not used here. When the bundled `mariadb` is used,
 it stands up its own empty database -- point `REALTY_DB_URL` at a database
-`realty-paper` has already migrated (or run the plugin against it once) before
+`realty-neoforge` has already migrated (or run the plugin against it once) before
 expecting `/v1/regions` or `/v1/players/regions` to return real data;
 `/v1/health` and `/v1/worlds` work against a migrated-but-empty schema.
 
