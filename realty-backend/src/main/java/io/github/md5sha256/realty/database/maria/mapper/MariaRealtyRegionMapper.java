@@ -60,20 +60,33 @@ public interface MariaRealtyRegionMapper extends RealtyRegionMapper {
                                                          @Param("worldId") @NotNull UUID worldId);
 
     @Override
-    @Delete("""
-            DELETE FROM RealtyRegion
-            WHERE worldGuardRegionId = #{worldGuardRegionId}
-            AND worldId = #{worldId}
+    @Select("""
+            SELECT realtyRegionId FROM RealtyRegion
+            WHERE worldGuardRegionId = #{worldGuardRegionId} AND worldId = #{worldId}
+            FOR UPDATE
             """)
-    int deleteByWorldGuardRegion(@Param("worldGuardRegionId") @NotNull String worldGuardRegionId,
-                                 @Param("worldId") @NotNull UUID worldId);
+    @Nullable Integer lockRegistration(@Param("worldGuardRegionId") @NotNull String worldGuardRegionId,
+                                       @Param("worldId") @NotNull UUID worldId);
 
     @Override
-    @Delete("""
-            DELETE FROM RealtyRegion
-            WHERE realtyRegionId = #{realtyRegionId}
-            """)
-    int deleteByRealtyRegionId(@Param("realtyRegionId") int realtyRegionId);
+    default int deleteByWorldGuardRegion(@NotNull String worldGuardRegionId, @NotNull UUID worldId) {
+        Integer id = lockRegistration(worldGuardRegionId, worldId);
+        return id == null ? 0 : deleteByRealtyRegionId(id);
+    }
+
+    @Override
+    default int deleteByRealtyRegionId(int realtyRegionId) {
+        // V17 has no cascade. The parent delete holds its lock until the caller commits.
+        int deleted = deleteRegistration(realtyRegionId);
+        if (deleted > 0) deletePreview(realtyRegionId);
+        return deleted;
+    }
+
+    @Delete("DELETE FROM RealtyRegion WHERE realtyRegionId = #{realtyRegionId}")
+    int deleteRegistration(@Param("realtyRegionId") int realtyRegionId);
+
+    @Delete("DELETE FROM RealtySchematic WHERE realtyRegionId = #{realtyRegionId}")
+    int deletePreview(@Param("realtyRegionId") int realtyRegionId);
 
     @Override
     @Select("""

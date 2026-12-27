@@ -22,6 +22,9 @@ public interface RealtyRegionMapper {
 
     @Nullable RealtyRegionEntity selectByWorldGuardRegion(@NotNull String worldGuardRegionId, @NotNull UUID worldId);
 
+    /** Serialize preview publication with removal of this registration. */
+    @Nullable Integer lockRegistration(@NotNull String worldGuardRegionId, @NotNull UUID worldId);
+
     int deleteByWorldGuardRegion(@NotNull String worldGuardRegionId, @NotNull UUID worldId);
 
     int deleteByRealtyRegionId(int realtyRegionId);

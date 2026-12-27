@@ -2184,6 +2184,13 @@ public interface RealtyBackend {
 
     // --- Schematics ---
 
+    /** Stable registration identity for a capture that can span many ticks. */
+    @Nullable Integer schematicTarget(@NotNull String worldGuardRegionId, @NotNull UUID worldId);
+
+    /** Store only if the original registration still owns this name in this world. */
+    boolean storeSchematicIfCurrent(@NotNull String worldGuardRegionId, @NotNull UUID worldId,
+                                    int registrationId, byte @NotNull [] data);
+
     /**
      * Stores {@code data} as the region's schematic, replacing any previous capture.
      *

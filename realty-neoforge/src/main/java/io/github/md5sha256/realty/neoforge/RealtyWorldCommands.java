@@ -455,18 +455,23 @@ final class RealtyWorldCommands {
         var owner = allowed ? RegionRights.Owner.NONE : WorldGuardBridge.ownership(ref.level(), ref.id(), player);
         var playerId = player.getUUID();
         var actors = realty.actors();
+        record Authorization(Integer target, String error) {}
         sup.async(source, () -> {
+            Integer target = backend.schematicTarget(ref.id(), ref.worldId());
+            if (target == null) return new Authorization(null, MessageKeys.SCHEMATIC_NOT_REGISTERED);
             if (!allowed) {
                 var lease = backend.getLeaseholdContract(ref.id(), ref.worldId());
                 var freehold = backend.getFreeholdContract(ref.id(), ref.worldId());
                 var actor = actors.forContracts(playerId, false, freehold, lease);
-                if (!RegionRights.mayManage(actor, freehold, lease, owner)) return MessageKeys.SCHEMATIC_NO_PERMISSION;
+                if (!RegionRights.mayManage(actor, freehold, lease, owner)) {
+                    return new Authorization(null, MessageKeys.SCHEMATIC_NO_PERMISSION);
+                }
             }
-            return backend.isRegistered(ref.id(), ref.worldId()) ? null : MessageKeys.SCHEMATIC_NOT_REGISTERED;
-        }, error -> {
+            return new Authorization(target, null);
+        }, authorization -> {
             if (backend != realty.backend() || player.isRemoved()) return;
-            if (error != null) {
-                sup.fail(source, error, Placeholder.unparsed("region", ref.id()));
+            if (authorization.error() != null) {
+                sup.fail(source, authorization.error(), Placeholder.unparsed("region", ref.id()));
                 return;
             }
             if (!ref.equals(RegionOps.regionInLevel(ref.level(), ref.id()))) {
@@ -484,7 +489,7 @@ final class RealtyWorldCommands {
                     .queryCapability(Capability.WORLD_EDITING).getDataVersion();
             TickSlicedCopy copy = TickSlicedCopy.start(weWorld, weRegion,
                     settings.schematicCaptureBlocksPerTick(), realty.tickScheduler(),
-                    clipboard -> persistSchematic(source, backend, regionId, worldId, clipboard, dataVersion),
+                    clipboard -> persistSchematic(source, backend, regionId, worldId, authorization.target(), clipboard, dataVersion),
                     reason -> {
                         realty.captureRegistry().finish(regionId, worldId);
                         sup.fail(source, MessageKeys.SCHEMATIC_ABORTED,
@@ -503,12 +508,12 @@ final class RealtyWorldCommands {
 
     /** Encodes and stores a finished capture off the server thread, then releases the in-flight claim. */
     private void persistSchematic(@NotNull CommandSourceStack source, @NotNull RealtyBackend backend,
-                                  @NotNull String regionId, @NotNull UUID worldId, @NotNull Clipboard clipboard,
+                                  @NotNull String regionId, @NotNull UUID worldId, int target, @NotNull Clipboard clipboard,
                                   int dataVersion) {
         realty.executors().dbExec().execute(() -> {
             try {
                 byte[] bytes = CaptureEncoding.encode(clipboard, Occlusion::hides, dataVersion);
-                boolean stored = backend.storeSchematic(regionId, worldId, bytes);
+                boolean stored = backend.storeSchematicIfCurrent(regionId, worldId, target, bytes);
                 realty.mainThread().execute(() -> {
                     if (stored) {
                         realty.captureCooldown().record(regionId, worldId);

@@ -76,6 +76,42 @@ class RealtySchematicBackendTest extends AbstractDatabaseTest {
         Assertions.assertArrayEquals(new byte[]{7}, logic.getSchematic("plot_b", otherWorld));
     }
 
+    @Test
+    void deletionRemovesBytesAndLateCaptureCannotOverwriteReplacement() {
+        register("plot_b", WORLD_ID);
+        int old = logic.schematicTarget("plot_b", WORLD_ID);
+        Assertions.assertTrue(logic.storeSchematicIfCurrent("plot_b", WORLD_ID, old, new byte[]{1}));
+        Assertions.assertEquals(1, logic.deleteRegion("plot_b", WORLD_ID));
+        Assertions.assertNull(logic.schematicTarget("plot_b", WORLD_ID));
+        try (SqlSessionWrapper session = database.openSession(true);
+             var query = session.session().getConnection().prepareStatement(
+                     "SELECT COUNT(*) FROM RealtySchematic WHERE realtyRegionId = ?")) {
+            query.setInt(1, old);
+            try (var result = query.executeQuery()) {
+                Assertions.assertTrue(result.next());
+                Assertions.assertEquals(0, result.getInt(1));
+            }
+        } catch (java.sql.SQLException failure) {
+            throw new AssertionError(failure);
+        }
+        register("plot_b", WORLD_ID);
+        Assertions.assertTrue(logic.storeSchematic("plot_b", WORLD_ID, new byte[]{2}));
+        Assertions.assertFalse(logic.storeSchematicIfCurrent("plot_b", WORLD_ID, old, new byte[]{3}));
+        Assertions.assertArrayEquals(new byte[]{2}, logic.getSchematic("plot_b", WORLD_ID));
+    }
+
+    @Test
+    void rollingBackDeletionRestoresRegistrationAndPreviewTogether() {
+        register("plot_b", WORLD_ID);
+        Assertions.assertTrue(logic.storeSchematic("plot_b", WORLD_ID, new byte[]{1}));
+        try (SqlSessionWrapper session = database.openSession()) {
+            Assertions.assertEquals(1, session.realtyRegionMapper().deleteByRealtyRegionId(
+                    logic.schematicTarget("plot_b", WORLD_ID)));
+            session.session().rollback();
+        }
+        Assertions.assertArrayEquals(new byte[]{1}, logic.getSchematic("plot_b", WORLD_ID));
+    }
+
     private void register(String regionId, UUID worldId) {
         try (SqlSessionWrapper session = database.openSession(true)) {
             session.realtyRegionMapper().registerWorldGuardRegion(regionId, worldId);

@@ -4617,11 +4617,30 @@ public class RealtyBackendImpl implements RealtyBackend {
     // --- Schematics ---
 
     @Override
+    public @Nullable Integer schematicTarget(@NotNull String worldGuardRegionId, @NotNull UUID worldId) {
+        try (SqlSessionWrapper wrapper = database.openSession()) {
+            return realtyRegionIdOf(wrapper, worldGuardRegionId, worldId);
+        }
+    }
+
+    @Override
+    public boolean storeSchematicIfCurrent(@NotNull String worldGuardRegionId, @NotNull UUID worldId,
+                                           int registrationId, byte @NotNull [] data) {
+        return savePreview(worldGuardRegionId, worldId, registrationId, data);
+    }
+
+    @Override
     public boolean storeSchematic(@NotNull String worldGuardRegionId,
                                   @NotNull UUID worldId,
                                   byte @NotNull [] data) {
+        return savePreview(worldGuardRegionId, worldId, null, data);
+    }
+
+    private boolean savePreview(String worldGuardRegionId, UUID worldId, @Nullable Integer expected, byte[] data) {
         try (SqlSessionWrapper wrapper = database.openSession();
              SqlSession session = wrapper.session()) {
+            Integer current = wrapper.realtyRegionMapper().lockRegistration(worldGuardRegionId, worldId);
+            if (current == null || (expected != null && !expected.equals(current))) return false;
             // MariaDB reports two affected rows when ON DUPLICATE KEY UPDATE updates
             // rather than inserts, so a re-capture counts as success too.
             int rows = wrapper.realtySchematicMapper()
