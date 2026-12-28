@@ -53,13 +53,17 @@ export function remembered<T>(
     return held.value as Promise<T>;
   }
 
+  // A slow failure may arrive after this key has already been refreshed.
+  const forget = () => {
+    if (entries.get(key)?.value === value) entries.delete(key);
+  };
   const value = fetch().then(
     (answer) => {
-      if (isFailure(answer)) entries.delete(key);
+      if (isFailure(answer)) forget();
       return answer;
     },
     (thrown: unknown) => {
-      entries.delete(key);
+      forget();
       throw thrown;
     },
   );

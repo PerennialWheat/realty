@@ -5,6 +5,18 @@ import { remembered } from "./remembered";
 const aClient = () => ({ GET: vi.fn() }) as unknown as ApiClient;
 
 describe("remembered", () => {
+  it("does not let a late failure evict a replacement", async () => {
+    const client = aClient();
+    let fail!: (error: Error) => void;
+    const slow = remembered(client, "worlds", 10, () => new Promise((_, reject) => { fail = reject; }), () => 0);
+    const fetch = vi.fn(async () => ({ data: ["new"] }));
+    const fresh = remembered(client, "worlds", 10, fetch, () => 11);
+    fail(new Error("late"));
+    await expect(slow).rejects.toThrow("late");
+    expect(remembered(client, "worlds", 10, fetch, () => 12)).toBe(fresh);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it("asks once and hands every caller within the interval the same answer", async () => {
     const client = aClient();
     const fetch = vi.fn(async () => ({ data: ["world"], error: undefined }));

@@ -56,7 +56,7 @@ type Outcome<T> = { data?: T; error?: unknown; response?: { status: number } };
 type Page<T> = { rows: T[]; totalPages: number; totalCount: number };
 
 /**
- * Follows one world's map as it is read, reporting after every page.
+ * Follows one world's map as it is read, reporting after each completed batch.
  *
  * <p>Reported rather than returned because a built-up world is thousands of regions and
  * a page is a hop on the game server's main thread: waiting for all of them is the
@@ -147,7 +147,7 @@ function asPage<T, D extends { totalPages: number; totalCount: number }>(
 }
 
 /**
- * Reads every page there is, handing each to {@code onPage} as it lands.
+ * Reads every page there is, reporting the first page and then each completed batch.
  *
  * <p>The first page is what says how many there are, so it is read alone and the rest
  * in batches. A failed page stops the reading and is returned: half a world's regions
@@ -170,11 +170,21 @@ async function readPages<T>(
     for (let next = page; next < page + CONCURRENT_PAGES && next <= lastPage; next++) {
       batch.push(loadPage(next));
     }
-    for (const outcome of await Promise.all(batch)) {
-      if (cancelled()) return undefined;
-      if (!outcome.data) return describeApiError(outcome.error, outcome.response);
-      onPage(outcome.data.rows, outcome.data.totalCount);
+    // These pages already arrive together. Publish one snapshot, preserving
+    // the successful prefix if a later page failed.
+    const outcomes = await Promise.all(batch);
+    if (cancelled()) return undefined;
+    const rows: T[] = [];
+    let total = first.data.totalCount;
+    for (const outcome of outcomes) {
+      if (!outcome.data) {
+        if (rows.length) onPage(rows, total);
+        return describeApiError(outcome.error, outcome.response);
+      }
+      rows.push(...outcome.data.rows);
+      total = outcome.data.totalCount;
     }
+    onPage(rows, total);
   }
   return undefined;
 }

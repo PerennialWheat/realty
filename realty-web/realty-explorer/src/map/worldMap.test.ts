@@ -49,7 +49,7 @@ describe("readWorldMap", () => {
     expect(queriesTo(get, "/v1/worlds/geometry")[0].pageSize).toBe(100);
   });
 
-  it("reports each page as it lands rather than only the finished world", async () => {
+  it("reports the first page immediately and each subsequent batch once", async () => {
     // A built-up world is the better part of a minute's reading. Drawn page by page it
     // is useful a second in; drawn at the end it is a minute of blank screen.
     const { client } = stubClient({
@@ -59,7 +59,8 @@ describe("readWorldMap", () => {
 
     const reports = await readAll(client);
 
-    expect(reports.length).toBeGreaterThan(1);
+    expect(reports.filter((report) => report.read === 2)).toHaveLength(0);
+    expect(reports.at(-1)!.read).toBe(3);
     expect(reports[0].footprints).toHaveLength(1);
     expect(reports[0].done).toBe(false);
     expect(reports.at(-1)!.done).toBe(true);
@@ -132,6 +133,33 @@ describe("readWorldMap", () => {
     expect(final.footprints).toHaveLength(1);
     expect(final.market.size).toBe(0);
     expect(final.error).toBeUndefined();
+  });
+
+  it("keeps the successful prefix of a batch when a later page fails", async () => {
+    const { client } = stubClient({
+      "/v1/worlds/geometry": (query: Query) => query.page === 3
+        ? failure(502, "MODULE_UNAVAILABLE")
+        : geometryPage([cuboid(`page_${query.page}`)], 4, 4),
+      "/v1/regions/search": searchPage([]),
+    });
+
+    const final = (await readAll(client)).at(-1)!;
+    expect(final.footprints.map((plot) => plot.regionId)).toEqual(["page_1", "page_2"]);
+    expect(final.error?.httpStatus).toBe(502);
+  });
+
+  it("publishes a bounded number of snapshots for a 2501-plot map", async () => {
+    const { client } = stubClient({
+      "/v1/worlds/geometry": (query: Query) => geometryPage(Array.from(
+        { length: query.page === 26 ? 1 : 100 }, (_, i) => cuboid(`plot_${query.page}_${i}`),
+      ), 26, 2501),
+      "/v1/regions/search": (query: Query) => query.type === "freehold"
+        ? searchPage([listing], 26) : searchPage([]),
+    });
+    const reports = await readAll(client);
+    expect(reports.at(-1)!.footprints).toHaveLength(2501);
+    // Six batches per populated stream, one empty lease page, one final report.
+    expect(reports).toHaveLength(14);
   });
 
   it("reports an error when the regions themselves cannot be read", async () => {
