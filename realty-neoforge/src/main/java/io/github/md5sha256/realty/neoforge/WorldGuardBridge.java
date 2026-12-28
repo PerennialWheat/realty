@@ -329,6 +329,12 @@ public final class WorldGuardBridge {
     /** Applies a resolved flag profile to a region: clears existing flags, sets each and the priority. */
     public static boolean applyFlags(ServerLevel level, String id, @Nullable Integer priority,
                                      Map<String, String> flags, Logger logger) throws Exception {
+        return applyFlags(level, id, priority, flags, logger, null);
+    }
+
+    /** A full profile pass saves each changed world's entire region file once. */
+    static boolean applyFlags(ServerLevel level, String id, @Nullable Integer priority,
+                              Map<String, String> flags, Logger logger, @Nullable Set<ServerLevel> dirty) throws Exception {
         RegionManager manager = manager(level);
         if (manager == null) {
             return false;
@@ -337,6 +343,12 @@ public final class WorldGuardBridge {
         if (region == null) {
             return false;
         }
+        int previousPriority = region.getPriority();
+        if (dirty != null && flags.isEmpty() && region.getFlags().isEmpty()
+                && (priority == null || priority == previousPriority)) {
+            return true;
+        }
+        var previousFlags = dirty == null ? Map.of() : new LinkedHashMap<>(region.getFlags());
         region.setFlags(Map.of());
         FlagRegistry registry = WorldGuard.getInstance().getFlagRegistry();
         for (Map.Entry<String, String> entry : flags.entrySet()) {
@@ -366,8 +378,17 @@ public final class WorldGuardBridge {
         if (priority != null) {
             region.setPriority(priority);
         }
-        manager.save();
+        if (dirty == null) {
+            manager.save();
+        } else if (previousPriority != region.getPriority() || !previousFlags.equals(region.getFlags())) {
+            dirty.add(level);
+        }
         return true;
+    }
+
+    static void saveProfiles(ServerLevel level) throws Exception {
+        RegionManager manager = manager(level);
+        if (manager != null) manager.save();
     }
 
     private record ParsedFlag(String value, @Nullable RegionGroup group) {

@@ -23,6 +23,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.logging.Level;
 
 /**
@@ -73,7 +74,8 @@ public final class PlotAccessService {
                 .thenCompose(ignored -> syncAllPlots());
     }
 
-    private @NotNull CompletableFuture<SyncReport> syncAllPlots() {
+    /** The caller has completed the closed-firm pass. */
+    @NotNull CompletableFuture<SyncReport> syncAllPlots() {
         RealtyBackend backend = realty.backend();
         if (backend == null) {
             return CompletableFuture.completedFuture(new SyncReport(0, 0, Set.of()));
@@ -82,8 +84,9 @@ public final class PlotAccessService {
             Set<String> problems = new HashSet<>();
             List<Work> work = new ArrayList<>();
             try {
+                Lookups lookups = lookups();
                 for (RealtyBackend.SyncedPlot plot : backend.listSyncedPlots()) {
-                    Wanted wanted = wanted(plot.access(), problems);
+                    Wanted wanted = wanted(plot.access(), problems, lookups);
                     if (wanted != null) {
                         work.add(new Work(plot.regionId(), plot.worldId(), wanted));
                     }
@@ -109,7 +112,7 @@ public final class PlotAccessService {
             Set<String> problems = new HashSet<>();
             List<Work> work = new ArrayList<>();
             try {
-                Wanted wanted = wanted(backend.plotAccess(regionId, worldId), problems);
+                Wanted wanted = wanted(backend.plotAccess(regionId, worldId), problems, lookups());
                 if (wanted != null) {
                     work.add(new Work(regionId, worldId, wanted));
                 }
@@ -207,12 +210,12 @@ public final class PlotAccessService {
     }
 
     /** Asks Treasury and Business, so it runs on the database executor. Null when nothing can be synced. */
-    private @Nullable Wanted wanted(RealtyBackend.PlotAccessState access, Set<String> problems) {
+    private @Nullable Wanted wanted(RealtyBackend.PlotAccessState access, Set<String> problems, Lookups lookups) {
         Optional<Set<UUID>> ownersPlayers = Optional.empty();
         Optional<Set<String>> ownersGroups = Optional.empty();
         Party titleHolder = access.titleHolder();
         if (titleHolder instanceof Party.Account || titleHolder instanceof Party.Group) {
-            OwnersResult owners = titleOwners(titleHolder);
+            OwnersResult owners = lookups.owners(titleHolder);
             if (owners.problem() != null) {
                 problems.add(owners.problem());
                 return null;
@@ -220,11 +223,43 @@ public final class PlotAccessService {
             ownersPlayers = Optional.of(owners.players());
             ownersGroups = Optional.of(owners.groups());
         }
-        Optional<Set<UUID>> members = members(access.entries(), problems);
+        Optional<Set<UUID>> members = members(access.entries(), problems, lookups);
         return new Wanted(ownersPlayers, ownersGroups, members, access.recorded());
     }
 
-    private record OwnersResult(Set<UUID> players, Set<String> groups, @Nullable String problem) {
+    private Lookups lookups() {
+        return new Lookups(this::titleOwners, id -> realty.firmStaff().forAccount(id));
+    }
+
+    // Confined to one preparation on the DB executor. Never retain permissions across syncs.
+    static final class Lookups {
+        private final Function<Party, OwnersResult> resolve;
+        private final Function<Integer, FirmStaff.Result> staff;
+        private final Map<Party, OwnersResult> owners = new HashMap<>();
+        private final Map<Integer, FirmStaff.Result> firms = new HashMap<>();
+        private final Map<Grant, Set<UUID>> employees = new HashMap<>();
+
+        private record Grant(int accountId, String role) {}
+
+        Lookups(Function<Party, OwnersResult> resolve, Function<Integer, FirmStaff.Result> staff) {
+            this.resolve = resolve;
+            this.staff = staff;
+        }
+
+        OwnersResult owners(Party party) {
+            return owners.computeIfAbsent(party, resolve);
+        }
+
+        FirmStaff.Result firm(int id) {
+            return firms.computeIfAbsent(id, staff);
+        }
+
+        Set<UUID> granted(int id, FirmStaff.Result.Staff firm, String role) {
+            return employees.computeIfAbsent(new Grant(id, role), ignored -> employees(firm, role));
+        }
+    }
+
+    record OwnersResult(Set<UUID> players, Set<String> groups, @Nullable String problem) {
     }
 
     private OwnersResult titleOwners(@Nullable Party titleHolder) {
@@ -262,14 +297,17 @@ public final class PlotAccessService {
     }
 
     /** Everyone the entries let in; empty when any source cannot be read (never lock anyone out). */
-    private Optional<Set<UUID>> members(List<PlotAccessEntity> entries, Set<String> problems) {
+    private Optional<Set<UUID>> members(List<PlotAccessEntity> entries, Set<String> problems, Lookups lookups) {
         if (entries.isEmpty()) {
             return Optional.of(Set.of());
+        }
+        if (entries.size() == 1) {
+            return people(entries.getFirst(), problems, lookups);
         }
         Set<UUID> members = new HashSet<>();
         boolean known = true;
         for (PlotAccessEntity entry : entries) {
-            Optional<Set<UUID>> people = people(entry, problems);
+            Optional<Set<UUID>> people = people(entry, problems, lookups);
             people.ifPresent(members::addAll);
             known &= people.isPresent();
         }
@@ -277,33 +315,25 @@ public final class PlotAccessService {
     }
 
     Optional<Set<UUID>> people(PlotAccessEntity entry, Set<String> problems) {
+        return people(entry, problems, lookups());
+    }
+
+    private Optional<Set<UUID>> people(PlotAccessEntity entry, Set<String> problems, Lookups lookups) {
         if (entry.accountKind() != AccountKind.BUSINESS) {
-            OwnersResult owners = titleOwners(Party.account(entry.accountId(), entry.accountKind()));
+            OwnersResult owners = lookups.owners(Party.account(entry.accountId(), entry.accountKind()));
             if (owners.problem() != null) {
                 problems.add("The people of account #" + entry.accountId() + " could not be read: " + owners.problem());
                 return Optional.empty();
             }
-            // An archived account has no people; titleOwners returns empty for it.
-            TreasuryApi treasury = realty.treasury();
-            if (treasury != null) {
-                try {
-                    Account account = treasury.getAccountById(entry.accountId());
-                    if (account != null && account.isArchived()) {
-                        return Optional.of(Set.of());
-                    }
-                } catch (RuntimeException ignored) {
-                    // handled below
-                }
-            }
             return Optional.of(owners.players());
         }
-        FirmStaff.Result result = realty.firmStaff().forAccount(entry.accountId());
+        FirmStaff.Result result = lookups.firm(entry.accountId());
         return switch (result) {
             case FirmStaff.Result.Staff firm when firm.disbanded() -> {
                 problems.add("The firm " + firm.name() + " was disbanded, so its access entries let nobody in");
                 yield Optional.of(Set.of());
             }
-            case FirmStaff.Result.Staff firm -> Optional.of(employees(firm, entry.roleName()));
+            case FirmStaff.Result.Staff firm -> Optional.of(lookups.granted(entry.accountId(), firm, entry.roleName()));
             case FirmStaff.Result.NoFirm ignored -> {
                 problems.add("Account #" + entry.accountId() + " belongs to no firm, so its access entries let nobody in");
                 yield Optional.of(Set.of());

@@ -254,7 +254,7 @@ public final class Sweeper {
             return;
         }
         ticksSinceAccessSync = 0;
-        realty.firmClosure().passOn().thenCompose(ignored -> realty.plotAccess().syncAll())
+        realty.firmClosure().passOn().thenCompose(ignored -> realty.plotAccess().syncAllPlots())
                 .whenComplete((report, failure) -> {
                     if (failure != null) {
                         logger.log(Level.WARNING, "Periodic plot access sync failed; it will be tried again", failure);

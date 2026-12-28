@@ -136,6 +136,17 @@ public final class RegionProfileService {
                 || !globalSignProfiles.isEmpty() || !groupedSignProfiles.isEmpty();
     }
 
+    /** Static flags need only the contract state. Signs and dynamic flags keep full resolution. */
+    boolean needsPlaceholders() {
+        if (!globalSignProfiles.isEmpty() || !groupedSignProfiles.isEmpty()) return true;
+        return dynamic(globalFlagProfiles) || groupedFlagProfiles.values().stream().anyMatch(RegionProfileService::dynamic);
+    }
+
+    private static boolean dynamic(Map<RegionState, FlagProfile> profiles) {
+        return profiles.values().stream().flatMap(profile -> profile.flags().values().stream())
+                .anyMatch(value -> PLACEHOLDER.matcher(value).find());
+    }
+
     /** The merged flag profile (priority + flags with placeholders substituted) for a region and state. */
     public @NotNull ResolvedFlags resolveFlags(@NotNull String regionId, @NotNull RegionState state,
                                                @NotNull Map<String, String> placeholders) {
