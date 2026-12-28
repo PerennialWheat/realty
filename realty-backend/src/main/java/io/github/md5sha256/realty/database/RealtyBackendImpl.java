@@ -95,6 +95,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Level;
@@ -150,16 +151,27 @@ public class RealtyBackendImpl implements RealtyBackend {
      * caller's transaction then rolls back; a party that nothing names does no harm.
      */
     private int partyIdCreatingIfAbsent(@NotNull Party party) {
-        try {
-            return resolvePartyId(party);
-        } catch (PersistenceException raced) {
-            // MariaDB snapshot isolation can report ER_CHECKREAD before the winner is
-            // visible to the rollback/re-read below. Retry only this idempotent lookup
-            // in a fresh transaction, never the operation that needs the party.
-            if (raced.getCause() instanceof SQLException sql && sql.getErrorCode() == 1020) {
-                return resolvePartyId(party);
+        return retryPartyLookup(() -> resolvePartyId(party));
+    }
+
+    static int retryPartyLookup(IntSupplier lookup) {
+        // Multiple contenders can each see ER_CHECKREAD before a winner commits.
+        // Retry only this idempotent lookup after its session has closed. Never
+        // replay the caller's contract or payment. Total backoff is at most 31 ms.
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return lookup.getAsInt();
+            } catch (PersistenceException raced) {
+                if (attempt >= 5 || !(raced.getCause() instanceof SQLException sql) || sql.getErrorCode() != 1020) {
+                    throw raced;
+                }
+                try {
+                    Thread.sleep(1L << attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw raced;
+                }
             }
-            throw raced;
         }
     }
 
