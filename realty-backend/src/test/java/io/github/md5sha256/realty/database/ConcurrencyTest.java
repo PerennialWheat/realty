@@ -424,7 +424,7 @@ class ConcurrencyTest extends AbstractDatabaseTest {
     class NewParty {
 
         private static final int THREADS = 8;
-        private static final int ROUNDS = 10;
+        private static final int ROUNDS = Math.max(10, Integer.getInteger("realty.partyTestRounds", 10));
 
         /**
          * Every caller creates its own region and names the same party that no row
@@ -450,6 +450,10 @@ class ConcurrencyTest extends AbstractDatabaseTest {
             }
             for (Thread thread : threads) {
                 thread.join(10_000);
+                Assertions.assertFalse(thread.isAlive(), "party creation timed out");
+            }
+            if (failures.peek() instanceof Exception failure) {
+                throw failure;
             }
             Assertions.assertEquals(List.of(), List.copyOf(failures));
             Assertions.assertEquals(1, queryInt(countQuery));

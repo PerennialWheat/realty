@@ -40,6 +40,8 @@ export default defineConfig({
     },
   },
   test: {
+    // jsdom shares the CI runner with Gradle and the database tests.
+    ...(process.env.CI ? { testTimeout: 15_000, minWorkers: 1, maxWorkers: 2 } : {}),
     environment: "jsdom",
     globals: true,
     setupFiles: ["./src/test-setup.ts"],

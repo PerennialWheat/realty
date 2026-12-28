@@ -72,6 +72,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.Duration;
 import java.time.Instant;
@@ -149,6 +150,20 @@ public class RealtyBackendImpl implements RealtyBackend {
      * caller's transaction then rolls back; a party that nothing names does no harm.
      */
     private int partyIdCreatingIfAbsent(@NotNull Party party) {
+        try {
+            return resolvePartyId(party);
+        } catch (PersistenceException raced) {
+            // MariaDB snapshot isolation can report ER_CHECKREAD before the winner is
+            // visible to the rollback/re-read below. Retry only this idempotent lookup
+            // in a fresh transaction, never the operation that needs the party.
+            if (raced.getCause() instanceof SQLException sql && sql.getErrorCode() == 1020) {
+                return resolvePartyId(party);
+            }
+            throw raced;
+        }
+    }
+
+    private int resolvePartyId(@NotNull Party party) {
         try (SqlSessionWrapper wrapper = database.openSession();
              SqlSession session = wrapper.session()) {
             try {
