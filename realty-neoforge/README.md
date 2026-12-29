@@ -35,8 +35,7 @@ matter for region creation, permissions and integration tests.
 
 Drop `realty-neoforge/build/libs/realty-1.0.0-neoforge.jar` into the server's `mods/` directory next to Treasury,
 WorldGuard, WorldEdit (and optionally Business and LuckPerms). `META-INF/neoforge.mods.toml`
-declares `treasury` as required and `business`, `worldguard`, `worldedit`, `luckperms` as optional
-soft dependencies.
+requires `treasury`, `worldguard` and `worldedit` at startup. Business and LuckPerms are optional.
 
 On first start Realty creates `config/realty/` from the bundled templates:
 
