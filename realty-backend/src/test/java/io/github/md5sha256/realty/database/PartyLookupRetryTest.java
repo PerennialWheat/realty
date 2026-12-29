@@ -29,7 +29,9 @@ class PartyLookupRetryTest {
 
     @Test
     void persistentConflictIsBoundedAndOtherFailuresAreNotRetried() {
-        assertAttempts(conflict(), 6);
+        assertAttempts(conflict(), 10);
+        assertAttempts(new PersistenceException(new SQLException("Duplicate entry", "23000", 1062)), 10);
+        assertAttempts(new PersistenceException(new SQLException("Deadlock", "40001", 1213)), 10);
         assertAttempts(new PersistenceException(new SQLException("Connection lost", "08006", 0)), 1);
         assertAttempts(new PersistenceException("Mapper failure"), 1);
     }

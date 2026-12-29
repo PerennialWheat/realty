@@ -24,6 +24,14 @@ Docker use `./gradlew build -PskipDockerTests` to run the remaining checks.
 The mod shades the shared backend and relocates its runtime libraries. The server
 supplies Treasury, Business, WorldGuard, WorldEdit and LuckPerms classes.
 
+## Stopping with pending purchases
+
+Use the normal server stop command. Realty stops accepting database work before Treasury
+shuts down. A worker that sees shutdown before starting payment restores its unpaid purchase,
+lease, renewal or offer instalment. A payment already in progress can finish on that worker.
+If the 30-second wait expires, check the ledger and affected property before retrying a payment.
+A hard process kill bypasses this cleanup.
+
 ## Installation and configuration
 
 Prepare `config/realty/config.yml` from [the template](src/main/resources/config.yml)

@@ -1761,6 +1761,7 @@ public final class RealtyCommands {
                     boolean bypass = Permissions.has(source, "realty.bypass.conflict-of-interest");
                     UUID placedBy = player.getUUID();
                     realty.regionWork().submit(ref, backend, () -> {
+                        Reservation.checkOpen(realty.executors().dbExec());
                         var result = backend.executeBuy(ref.id(), ref.worldId(), actor, buyer, bypass);
                         if (result instanceof RealtyBackend.BuyResult.Success success) {
                             return completeBuy(source, placedBy, backend, economy, ref, buyer, success);
@@ -1833,7 +1834,7 @@ public final class RealtyCommands {
         FeeQuote fees = success.fees();
         double owed = fees.buyerTotal();
         if (owed > 0) {
-            double balance = Reservation.balance(() -> economy.balance(buyer),
+            double balance = Reservation.balance(realty.executors().dbExec(), () -> economy.balance(buyer),
                     () -> backend.rollbackBuy(ref.id(), ref.worldId(), buyer, success));
             if (balance < owed) {
                 backend.rollbackBuy(ref.id(), ref.worldId(), buyer, success);
@@ -1922,12 +1923,13 @@ public final class RealtyCommands {
         if (sup.cancelled(source, Action.RENT, ref, null)) return 0;
         UUID tenantId = player.getUUID();
         realty.regionWork().mutate(ref, backend, () -> {
+            Reservation.checkOpen(realty.executors().dbExec());
             RealtyBackend.RentResult result = backend.rentRegion(ref.id(), ref.worldId(), tenantId);
             switch (result) {
                 case RealtyBackend.RentResult.Success success -> {
                     double price = success.price();
                     if (price > 0) {
-                        double balance = Reservation.balance(() -> economy.balance(Party.personal(tenantId)),
+                        double balance = Reservation.balance(realty.executors().dbExec(), () -> economy.balance(Party.personal(tenantId)),
                                 () -> backend.rollbackRent(ref.id(), ref.worldId(), tenantId, success));
                         if (balance < price) {
                             backend.rollbackRent(ref.id(), ref.worldId(), tenantId, success);
@@ -2068,12 +2070,13 @@ public final class RealtyCommands {
         if (sup.cancelled(source, Action.EXTEND, ref, null)) return 0;
         UUID tenantId = player.getUUID();
         realty.regionWork().mutate(ref, backend, () -> {
+            Reservation.checkOpen(realty.executors().dbExec());
             RealtyBackend.RenewLeaseholdResult result = backend.renewLeasehold(ref.id(), ref.worldId(), tenantId);
             switch (result) {
                 case RealtyBackend.RenewLeaseholdResult.Success success -> {
                     double price = success.price();
                     if (price > 0) {
-                        double balance = Reservation.balance(() -> economy.balance(Party.personal(tenantId)),
+                        double balance = Reservation.balance(realty.executors().dbExec(), () -> economy.balance(Party.personal(tenantId)),
                                 () -> backend.rollbackRenewLeasehold(ref.id(), ref.worldId(), tenantId, success));
                         if (balance < price) {
                             backend.rollbackRenewLeasehold(ref.id(), ref.worldId(), tenantId, success);
@@ -2804,6 +2807,7 @@ public final class RealtyCommands {
                                 realty.mainThread().execute(() -> sup.fail(source, MessageKeys.PAY_INVALID_AMOUNT));
                     }
                 } else {
+                    Reservation.checkOpen(realty.executors().dbExec());
                     RealtyBackend.PayOfferResult result = backend.payOffer(ref.id(), ref.worldId(), actor, payer, rounded);
                     switch (result) {
                         case RealtyBackend.PayOfferResult.NotAuthorizedToSpend ignored ->
@@ -2867,7 +2871,9 @@ public final class RealtyCommands {
                 }
                 recipient = holdingParty;
             }
-            double balance = economy.balance(payer);
+            double balance = auction ? economy.balance(payer) : Reservation.balance(
+                    realty.executors().dbExec(), () -> economy.balance(payer),
+                    () -> backend.rollbackPayOffer(ref.id(), ref.worldId(), payer, amount));
             if (balance + 0.0001 < amount) {
                 rollbackInstalment(backend, ref, auction, payer, amount);
                 realty.mainThread().execute(() -> sup.fail(source,

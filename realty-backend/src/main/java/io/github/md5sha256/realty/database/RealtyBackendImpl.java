@@ -107,6 +107,17 @@ public class RealtyBackendImpl implements RealtyBackend {
     /** The length of {@code PlotAccess.roleName}. */
     private static final int MAX_ROLE_NAME = 64;
 
+    /** How often a new party is tried while other callers create the same one. */
+    private static final int MAX_PARTY_ATTEMPTS = 10;
+    /** What is added to the wait before each further attempt; the first comes at once. */
+    private static final long PARTY_RETRY_MILLIS = 10;
+    /** MariaDB's ER_CHECKREAD: a row changed after this transaction first read. */
+    private static final int RECORD_CHANGED = 1020;
+    /** MariaDB's ER_DUP_ENTRY. */
+    private static final int DUPLICATE_KEY = 1062;
+    /** MariaDB's ER_LOCK_DEADLOCK. */
+    private static final int DEADLOCK = 1213;
+
     private final Database database;
     private final Function<Party, CompletableFuture<String>> partyNameResolver;
     private final Function<LocalDateTime, String> dateFormatter;
@@ -146,51 +157,49 @@ public class RealtyBackendImpl implements RealtyBackend {
     /**
      * The id of the party's row, creating its base row and kind row if it has none. Runs in a short
      * transaction of its own, before the caller's, so that two commands naming the same new party
-     * at the same moment both succeed: the loser's kind row is refused by its unique key, the two
-     * rows it made are rolled back, and it reads the winner's. A party created here stays if the
-     * caller's transaction then rolls back; a party that nothing names does no harm.
+     * at the same moment both succeed: the loser's kind row is refused, the two rows it made are
+     * rolled back, and it starts again, which finds the winner's. MariaDB can refuse the loser before
+     * the winner's row can be read, so one more look is not always enough. A party created here stays
+     * if the caller's transaction then rolls back; a party that nothing names does no harm.
      */
     private int partyIdCreatingIfAbsent(@NotNull Party party) {
-        return retryPartyLookup(() -> resolvePartyId(party));
+        return retryPartyLookup(() -> findOrCreateParty(party));
     }
 
     static int retryPartyLookup(IntSupplier lookup) {
-        // Multiple contenders can each see ER_CHECKREAD before a winner commits.
-        // Retry only this idempotent lookup after its session has closed. Never
-        // replay the caller's contract or payment. Total backoff is at most 31 ms.
-        for (int attempt = 0; ; attempt++) {
+        for (int attempt = 1; ; attempt++) {
             try {
                 return lookup.getAsInt();
-            } catch (PersistenceException raced) {
-                if (attempt >= 5 || !(raced.getCause() instanceof SQLException sql) || sql.getErrorCode() != 1020) {
-                    throw raced;
+            } catch (PersistenceException ex) {
+                if (attempt == MAX_PARTY_ATTEMPTS || !lostRace(ex)) {
+                    throw ex;
                 }
                 try {
-                    Thread.sleep(1L << attempt);
+                    Thread.sleep((attempt - 1) * PARTY_RETRY_MILLIS);
                 } catch (InterruptedException interrupted) {
                     Thread.currentThread().interrupt();
-                    throw raced;
+                    throw ex;
                 }
             }
         }
     }
 
-    private int resolvePartyId(@NotNull Party party) {
+    /** One attempt, in a transaction of its own; closing the session rolls back a failed one. */
+    private int findOrCreateParty(@NotNull Party party) {
         try (SqlSessionWrapper wrapper = database.openSession();
              SqlSession session = wrapper.session()) {
-            try {
-                int partyId = wrapper.partyMapper().findOrInsert(party);
-                session.commit();
-                return partyId;
-            } catch (PersistenceException raced) {
-                session.rollback();
-                Integer partyId = wrapper.partyMapper().findId(party);
-                if (partyId == null) {
-                    throw raced;
-                }
-                return partyId;
-            }
+            int partyId = wrapper.partyMapper().findOrInsert(party);
+            session.commit();
+            return partyId;
         }
+    }
+
+    /** Whether the database refused a write because of another transaction, so that trying again can work. */
+    private static boolean lostRace(@NotNull PersistenceException ex) {
+        return ex.getCause() instanceof SQLException refused && switch (refused.getErrorCode()) {
+            case RECORD_CHANGED, DUPLICATE_KEY, DEADLOCK -> true;
+            default -> false;
+        };
     }
 
     /**

@@ -75,6 +75,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Level;
@@ -166,7 +167,8 @@ public class Realty {
         logOptionalMods();
         NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
         NeoForge.EVENT_BUS.addListener(this::onServerStarted);
-        NeoForge.EVENT_BUS.addListener(this::onServerStopping);
+        // Finish database payments before Treasury's normal-priority shutdown closes its ledger.
+        NeoForge.EVENT_BUS.addListener(net.neoforged.bus.api.EventPriority.HIGH, this::onServerStopping);
         NeoForge.EVENT_BUS.addListener(this::onServerTick);
     }
 
@@ -584,15 +586,28 @@ public class Realty {
     private void onServerStopping(ServerStoppingEvent event) {
         captureRegistry.cancelAll();
         sweeper.stop();
-        if (notifications != null) {
-            notifications.flushOffline();
-        }
         if (queryService != null) {
             queryService.stop();
         }
         if (listeners != null) {
             listeners.detach();
         }
+        // NeoForge reserves, charges and compensates inside one worker task. Closing admission
+        // marks unpaid work for rollback. Never interrupt a worker in an ambiguous commit.
+        ExecutorService workers = executors.dbExec();
+        workers.shutdown();
+        try {
+            if (!workers.awaitTermination(30, TimeUnit.SECONDS)) {
+                logger.severe("Realty database workers still active after 30s. Review outstanding property payments.");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            logger.log(Level.SEVERE, "Interrupted while draining Realty payments. Review outstanding payments.", interrupted);
+        }
+        if (notifications != null) {
+            notifications.flushOffline();
+        }
+        executors.networkExec().shutdown();
         MariaDatabase maria = this.database;
         if (maria != null) {
             try {
