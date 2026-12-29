@@ -141,6 +141,28 @@ public final class WorldGuardBridge {
     }
 
     /** Adds/removes a player or group from a region's WorldGuard members list. */
+    static void updateMembers(ServerLevel level, String id, Set<UUID> players, boolean add) throws Exception {
+        RegionManager manager = manager(level);
+        ProtectedRegion region = manager == null ? null : manager.getRegion(id);
+        if (region == null) throw new IllegalStateException("Region no longer available: " + id);
+        var members = region.getMembers();
+        // AccessMembers supplies only the delta. Restore the in-memory view on failure so
+        // the next sync cannot mistake an unsaved change for a completed one.
+        try {
+            for (UUID player : players) {
+                if (add) members.addPlayer(player);
+                else members.removePlayer(player);
+            }
+            manager.save();
+        } catch (Exception failure) {
+            for (UUID player : players) {
+                if (add) members.removePlayer(player);
+                else members.addPlayer(player);
+            }
+            throw failure;
+        }
+    }
+
     public static boolean addMember(ServerLevel level, String id, UUID player) throws Exception {
         RegionManager manager = manager(level);
         if (manager == null) return false;

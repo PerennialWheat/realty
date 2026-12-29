@@ -180,7 +180,9 @@ defaults are read directly from the original resource directories.
 - **Plot access**: `add`/`remove` for players, permission groups (`grp:`/`group:`), account people
   (`gov:`, `bus:`) and firm roles (`bus:Firm/Role`); recorded-member tracking; periodic and
   `/realty sync` WorldGuard reconciliation (`PlotAccessService`); firm-closure succession
-  (`FirmClosureService`).
+  (`FirmClosureService`). A membership change saves WorldGuard revocations together, commits
+  the plot's tracking rows once, then saves grants together. If a phase fails, correct the
+  storage problem and rerun `/realty sync`. A failed commit can leave players without access.
 - **Groups**: `group map|unmap|list`.
 - **Property tax**: `taxes.yml` rules compiled with `TaxFormula`/`PropertyTaxPolicy`; daily
   collection driven by Treasury's `TaxCycleBusEvent` (dedup keys, exemptions, destination account,

@@ -185,26 +185,10 @@ public final class PlotAccessService {
             WorldGuardBridge.Domain current = WorldGuardBridge.members(level, regionId);
             Set<UUID> currentPlayers = current == null ? Set.of() : current.players();
             Set<UUID> wantedMembers = wanted.members().get();
-            Set<UUID> add = new HashSet<>(wantedMembers);
-            add.removeAll(currentPlayers);
-            Set<UUID> forget = new HashSet<>(wanted.recorded());
-            forget.removeAll(wantedMembers);
-            Set<UUID> remove = new HashSet<>(forget);
-            remove.retainAll(currentPlayers);
-            if (!add.isEmpty()) {
-                backend.recordAccessMembers(regionId, worldId, add, Set.of());
-                for (UUID player : add) {
-                    WorldGuardBridge.addMember(level, regionId, player);
-                }
-                membersChanged = true;
-            }
-            for (UUID player : remove) {
-                WorldGuardBridge.removeMember(level, regionId, player);
-                membersChanged = true;
-            }
-            if (!forget.isEmpty()) {
-                backend.recordAccessMembers(regionId, worldId, Set.of(), forget);
-            }
+            membersChanged = AccessMembers.apply(currentPlayers, wantedMembers, wanted.recorded(),
+                    players -> WorldGuardBridge.updateMembers(level, regionId, players, false),
+                    (add, forget) -> backend.recordAccessMembers(regionId, worldId, add, forget),
+                    players -> WorldGuardBridge.updateMembers(level, regionId, players, true));
         }
         return ownersChanged || membersChanged;
     }
