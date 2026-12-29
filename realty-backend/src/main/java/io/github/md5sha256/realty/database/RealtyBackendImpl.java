@@ -4803,12 +4803,8 @@ public class RealtyBackendImpl implements RealtyBackend {
             if (realtyRegionId == null) {
                 return;
             }
-            for (UUID member : added) {
-                wrapper.plotAccessMemberMapper().insert(realtyRegionId, member);
-            }
-            for (UUID member : forgotten) {
-                wrapper.plotAccessMemberMapper().delete(realtyRegionId, member);
-            }
+            var members = wrapper.plotAccessMemberMapper();
+            members.applyChanges(realtyRegionId, added, forgotten);
             wrapper.session().commit();
         }
     }

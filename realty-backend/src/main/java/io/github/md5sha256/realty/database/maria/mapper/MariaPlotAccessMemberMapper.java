@@ -63,4 +63,27 @@ public interface MariaPlotAccessMemberMapper extends PlotAccessMemberMapper {
             WHERE realtyRegionId = #{realtyRegionId}
             """)
     int deleteByRegion(@Param("realtyRegionId") int realtyRegionId);
+
+    @Override
+    @Insert("""
+            <script>
+            INSERT INTO PlotAccessMember (realtyRegionId, playerUuid) VALUES
+            <foreach collection="players" item="player" separator=",">
+                (#{regionId}, #{player})
+            </foreach>
+            ON DUPLICATE KEY UPDATE playerUuid = playerUuid
+            </script>
+            """)
+    void insertMany(@Param("regionId") int regionId, @Param("players") @NotNull List<UUID> players);
+
+    @Override
+    @Delete("""
+            <script>
+            DELETE FROM PlotAccessMember WHERE realtyRegionId = #{regionId} AND playerUuid IN
+            <foreach collection="players" item="player" open="(" separator="," close=")">
+                #{player}
+            </foreach>
+            </script>
+            """)
+    void deleteMany(@Param("regionId") int regionId, @Param("players") @NotNull List<UUID> players);
 }

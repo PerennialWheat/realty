@@ -99,6 +99,22 @@ class PlotAccessTest extends AbstractDatabaseTest {
     }
 
     @Test
+    void bulkRecording_keepsOtherRegionsAndForgetsAfterAdding() {
+        freehold(REGION, Party.personal(STEVE));
+        freehold("other", Party.personal(ANNA));
+        var members = new java.util.HashSet<UUID>();
+        for (int i = 0; i < 500; i++) members.add(new UUID(42, i));
+        logic.recordAccessMembers("other", WORLD_ID, Set.of(ANNA), Set.of());
+        logic.recordAccessMembers(REGION, WORLD_ID, members, Set.of());
+        Assertions.assertEquals(members, logic.plotAccess(REGION, WORLD_ID).recorded());
+        var repeated = new java.util.HashSet<>(members);
+        repeated.add(STEVE);
+        logic.recordAccessMembers(REGION, WORLD_ID, repeated, members);
+        Assertions.assertEquals(Set.of(STEVE), logic.plotAccess(REGION, WORLD_ID).recorded());
+        Assertions.assertEquals(Set.of(ANNA), logic.plotAccess("other", WORLD_ID).recorded());
+    }
+
+    @Test
     void clearing_removesEntriesAndRecords() {
         freehold(REGION, ACME);
         logic.addPlotAccess(REGION, WORLD_ID, ACME, "", null);
